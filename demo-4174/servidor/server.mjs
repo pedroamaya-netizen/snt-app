@@ -417,7 +417,7 @@ function send(res, status, type, body, extra = {}) {
   res.end(body)
 }
 
-http
+const servidor = http
   .createServer((req, res) => {
     const trozos = []
     req.on('data', (chunk) => trozos.push(chunk))
@@ -511,7 +511,9 @@ http
       return send(res, 200, out.type, out.body, out.headers)
     })
   })
-  .listen(PORT, process.env.HOST ?? '127.0.0.1', () => {
+
+// En Vercel no se escucha un puerto: api/[...path].mjs llama al manejador de este servidor.
+export const alIniciar = () => {
     facturador.limpiarExpediente()
     console.log(`mock local escuchando en http://localhost:${PORT} (${store.docs.size} documentos semilla, X-API-Key: ${facturador.API_KEY})`)
     if (FACTURADOR_URL) {
@@ -520,4 +522,10 @@ http
       console.log('  directorio, revocación) siguen en el mock y leen SUS datos, no los documentos ni certificados del core.')
     } else console.log('modo MOCK: todo el facturador simulado aquí (FACTURADOR_URL vacía).')
     if (apacuana) console.log(`Apacuana por HTTP en ${APACUANA_BASE_URL} (sondeo cada ${SONDEO_MS} ms).`)
-  })
+}
+
+if (process.env.VERCEL) alIniciar()
+else servidor.listen(PORT, process.env.HOST ?? '127.0.0.1', alIniciar)
+
+/** Manejador para funciones serverless (Vercel). */
+export default (req, res) => servidor.emit('request', req, res)

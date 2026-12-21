@@ -1,0 +1,25 @@
+{
+  "framework": null,
+  "installCommand": "",
+  "buildCommand": "",
+  "outputDirectory": "demo-4174/web",
+  "functions": {
+    "api/index.mjs": {
+      "includeFiles": "demo-4174/servidor/**",
+      "maxDuration": 30
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "/api/index"
+    },
+    {
+      "source": "/__:path*",
+      "destination": "/api/index"
+    }
+  ],
+  "env": {
+    "EXPEDIENTE_DIR": "/tmp/expediente"
+  }
+}

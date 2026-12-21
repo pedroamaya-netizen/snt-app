@@ -7,3 +7,6 @@ Respaldo del 19-dic-2026 (Pedro Amaya). Rama `app-dart-demo-4174`; el prototipo 
 - `parches-pedro/`, `notas/`, `RESUMEN-parches-seniatapp_2026-12-19.txt`, `parches-seniatapp_2026-12-19.zip`: parches por rama sobre `flujo-unico`, nota técnica para el core y resumen.
 
 Credenciales de la demo (datos de prueba locales): usuario `msalas1985`, clave de firma `Fact#2026x`.
+
+## Vercel
+`vercel.json` sirve `demo-4174/web` como sitio estático y `api/index.mjs` ejecuta el servidor simulado (`demo-4174/servidor`) como función serverless. La web llama a su mismo dominio. El estado de la demo vive en memoria: se reinicia cuando Vercel recicla la función (es una demostración). Abrir `/telefono.html`.

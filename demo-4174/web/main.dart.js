@@ -41916,10 +41916,10 @@ var $async$Fo=A.h(function(a,b){if(a===1)return A.i(b,r)
 for(;;)switch(s){case 0:if($.aG==null)A.bUH()
 $.aG.toString
 q=A.cUJ("dev")
-if(!B.h.bz("http://localhost:4174","https://")&&!A.cSs(q,"http://localhost:4174"))A.T(A.ak("API_BASE_URL debe usar https (solo dev admite http hacia localhost o 10.0.2.2, para el gateway local). Recibido: http://localhost:4174. Android tiene cleartext deshabilitado e iOS no tiene excepciones ATS, as\xed que http no funcionar\xeda en runtime."))
+if(!B.h.bz(self.location.origin,"https://")&&!A.cSs(q,self.location.origin))A.T(A.ak("API_BASE_URL debe usar https (solo dev admite http hacia localhost o 10.0.2.2, para el gateway local). Recibido: http://localhost:4174. Android tiene cleartext deshabilitado e iOS no tiene excepciones ATS, as\xed que http no funcionar\xeda en runtime."))
 p=A.ddX(q,"staging")
 if(p!=null)A.T(A.ak(p))
-o=A.ddY(q,"http://localhost:4174")
+o=A.ddY(q,self.location.origin)
 if(o!=null)A.T(A.ak(o))
 s=2
 return A.c(A.cNK(),$async$Fo)
@@ -56058,7 +56058,7 @@ _.e=e},
 aWC:function aWC(){},
 aWE:function aWE(){},
 aWF:function aWF(){},
-dF5(a){var s=a.E($.cIJ(),t.aS),r=A.d33("http://localhost:4174",null,a.E($.ew(),t.J),a.E($.cIF(),t.mJ),s)
+dF5(a){var s=a.E($.cIJ(),t.aS),r=A.d33(self.location.origin,null,a.E($.ew(),t.J),a.E($.cIF(),t.mJ),s)
 a.j9(r.gmo(r))
 return r},
 azp:function azp(a,b,c,d,e,f,g){var _=this
@@ -66125,7 +66125,7 @@ s=q.length
 if(s===0)return null
 r=B.h.eA(A.Rg(a),q)
 return r<0?null:new A.aiC(r+s,r)},
-d33(a,b,c,d,e){var s=A.dh4(A.de5(a==null?"http://localhost:4174":a,B.LX,"application/json",B.M2,B.M2)),r=s.azb$,q=A.a([],t.lC)
+d33(a,b,c,d,e){var s=A.dh4(A.de5(a==null?self.location.origin:a,B.LX,"application/json",B.M2,B.M2)),r=s.azb$,q=A.a([],t.lC)
 if(b!=null)q.push(b)
 q.push(new A.a2o(e,c,s,d))
 q.push(new A.aaz(s))
