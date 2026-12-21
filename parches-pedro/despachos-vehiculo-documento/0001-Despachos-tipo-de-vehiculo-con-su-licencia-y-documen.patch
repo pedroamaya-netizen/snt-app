@@ -1,0 +1,769 @@
+From d5c2a395e60df24735affa2b30ab43e6f24b97ed Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Mon, 21 Dec 2026 11:16:20 -0400
+Subject: [PATCH] Despachos: tipo de vehiculo con su licencia y documento con
+ letra (V, E, J, P, G, C)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- Tipo de vehiculo obligatorio (VehicleType): al elegirlo, un aviso dice la
+  licencia que exige (2DA a 5TA). Reemplaza el campo libre de licencia.
+  Se manda tipoVehiculo y licencia; el core debe validar y fijarla.
+- El RIF o cedula del destinatario y la cedula del conductor usan
+  DocumentNumberField, igual que Facturacion y en el mismo orden de letras.
+- Bloque Vehiculo: «Tipo de vehiculo» en la primera linea, sin sumar lineas.
+- Pruebas de pantalla, DTO y logica; docs de facturacion.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  14 ++
+ .../invoicing/data/dtos/dispatch_dto.dart     |   6 +-
+ .../invoicing/domain/dispatch_logic.dart      |  25 ++-
+ .../invoicing/domain/entities/dispatch.dart   |  53 ++++++
+ .../screens/dispatch_new_screen.dart          | 175 ++++++++++++++----
+ .../data/dispatch_transport_dto_test.dart     |  70 +++++++
+ .../invoicing/domain/dispatch_logic_test.dart |  31 ++++
+ .../presentation/dispatch_screens_test.dart   |  98 +++++++++-
+ 8 files changed, 431 insertions(+), 41 deletions(-)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 65a8fdc..82b023e 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2129,6 +2129,20 @@ del core §3.11 (`docs/GUIA_INTEGRACION_MOVIL.md`) y guía del front §14.
+   marca y modelo / placa y nº de transporte; *Conductor*: nombre / identificación y tipo de licencia /
+   nro. de contacto (`dispatchTransportLines`). Un dato que no se dio no sale, y una línea sin datos
+   tampoco.
++- **Tipo de vehículo y licencia (21-dic-2026).** El formulario pide el **tipo de vehículo**
++  (obligatorio): moto, automóvil, camioneta, van, camión ligero, camión pesado o gandola
++  (`VehicleType`). Al elegirlo, un aviso dice la licencia que exige (`2DA`, `3RA`, `4TA` o `5TA`);
++  el campo libre «Tipo de licencia» ya no está. `transporte` suma `tipoVehiculo` (código del core,
++  p. ej. `CAMION_LIGERO`) y `licencia` sale de ese tipo. **Por acordar con Guillermo y Teo:** que el
++  core valide el tipo, fije la licencia (la app solo la muestra) y devuelva ambos; la tabla viene de
++  la regla del 16/12 (Ley de Transporte Terrestre, art. 67 y su Reglamento), con la cita sin verificar
++  contra la Gaceta. Un tipo que la app no conoce se ignora al leer. En la primera línea del bloque
++  *Vehículo* va «Tipo de vehículo» junto a «Vehículo».
++- **Documento con letra (21-dic-2026).** El RIF o cédula del destinatario y la cédula del conductor
++  usan `DocumentNumberField`, el mismo campo de Facturación: la letra se elige en una hoja (V, E, J,
++  P, G, C, en ese orden) y los dígitos se escriben aparte. El destinatario va como RIF
++  (`clientTaxIdOf`: una cédula V o E se convierte en su RIF de 9 dígitos); la cédula del conductor va
++  tal cual, letra y dígitos (`V12345678`).
+ - **Sin huecos en el PDF.** Un despacho sin motivo (los de antes) no muestra «Motivo:» vacío; la
+   factura vive en su propia línea y se acortó el espacio entre la firma y las leyendas.
+ 
+diff --git a/lib/features/invoicing/data/dtos/dispatch_dto.dart b/lib/features/invoicing/data/dtos/dispatch_dto.dart
+index 50521ab..5521b41 100644
+--- a/lib/features/invoicing/data/dtos/dispatch_dto.dart
++++ b/lib/features/invoicing/data/dtos/dispatch_dto.dart
+@@ -171,12 +171,15 @@ abstract final class DispatchDto {
+       'transporte': {
+         'placa': transport.plate,
+         'vehiculo': ?transport.vehicle,
++        'tipoVehiculo': ?transport.vehicleType?.code,
+         'marca': ?transport.vehicleBrand,
+         'modelo': ?transport.vehicleModel,
+         'numeroTransporte': ?transport.transportNumber,
+         'conductorCedula': transport.driverId,
+         'conductorNombre': transport.driverName,
+-        'licencia': ?transport.driverLicense,
++        // La licencia sale del tipo de vehiculo; el core la vuelve a fijar.
++        'licencia':
++            ?(transport.vehicleType?.license ?? transport.driverLicense),
+         'contacto': ?transport.driverContact,
+       },
+       'lineas': [
+@@ -226,6 +229,7 @@ abstract final class DispatchDto {
+       DispatchTransport(
+         plate: _string(json['placa']) ?? '',
+         vehicle: _string(json['vehiculo']),
++        vehicleType: VehicleType.fromCode(_string(json['tipoVehiculo'])),
+         vehicleBrand: _string(json['marca']),
+         vehicleModel: _string(json['modelo']),
+         transportNumber: _string(json['numeroTransporte']),
+diff --git a/lib/features/invoicing/domain/dispatch_logic.dart b/lib/features/invoicing/domain/dispatch_logic.dart
+index 772dd81..7b34a3a 100644
+--- a/lib/features/invoicing/domain/dispatch_logic.dart
++++ b/lib/features/invoicing/domain/dispatch_logic.dart
+@@ -647,6 +647,20 @@ typedef DispatchTransportLines = ({
+   List<List<(String, String)>> driver,
+ });
+ 
++const Map<String, String> _licenseGrades = {
++  '2DA': '2.º grado',
++  '3RA': '3.er grado',
++  '4TA': '4.º grado',
++  '5TA': '5.º grado',
++};
++
++/// La licencia como se lee: `2DA · 2.º grado`. Un valor que la app no conoce
++/// (otro texto que mande el core) se muestra tal cual.
++String dispatchLicenseText(String license) {
++  final grade = _licenseGrades[license.trim().toUpperCase()];
++  return grade == null ? license : '${license.trim().toUpperCase()} · $grade';
++}
++
+ /// Arma [DispatchTransportLines] con el transporte [t].
+ DispatchTransportLines dispatchTransportLines(DispatchTransport t) {
+   String? value(String? text) =>
+@@ -660,18 +674,25 @@ DispatchTransportLines dispatchTransportLines(DispatchTransport t) {
+   ].where((row) => row.isNotEmpty).toList();
+   return (
+     vehicle: lines([
+-      [('Vehículo', t.vehicle)],
++      [('Tipo de vehículo', t.vehicleType?.label), ('Vehículo', t.vehicle)],
+       [('Marca', t.vehicleBrand), ('Modelo', t.vehicleModel)],
+       [('Placa', t.plate), ('Nº de transporte', t.transportNumber)],
+     ]),
+     driver: lines([
+       [('Nombre', t.driverName)],
+-      [('Identificación', t.driverId), ('Tipo de licencia', t.driverLicense)],
++      [('Identificación', t.driverId), ('Tipo de licencia', _licenseOf(t))],
+       [('Nro. de contacto', t.driverContact)],
+     ]),
+   );
+ }
+ 
++String? _licenseOf(DispatchTransport t) {
++  final license = t.vehicleType?.license ?? t.driverLicense;
++  return license == null || license.trim().isEmpty
++      ? null
++      : dispatchLicenseText(license);
++}
++
+ /// El transporte como `(rotulo, valor)`, uno por dato, para las pantallas que
+ /// los listan: el vehiculo y luego el conductor, con los rotulos de
+ /// [dispatchTransportLines].
+diff --git a/lib/features/invoicing/domain/entities/dispatch.dart b/lib/features/invoicing/domain/entities/dispatch.dart
+index 8a4a671..c096aa0 100644
+--- a/lib/features/invoicing/domain/entities/dispatch.dart
++++ b/lib/features/invoicing/domain/entities/dispatch.dart
+@@ -160,6 +160,53 @@ enum DispatchReason {
+   }
+ }
+ 
++/// El tipo de vehiculo del traslado y el grado de licencia que exige (regla
++/// recibida el 16/12/2026: Ley de Transporte Terrestre, art. 67 y su
++/// Reglamento; cita sin verificar contra la Gaceta, por confirmar con
++/// Tributario). El core valida el tipo y fija la licencia; la app la muestra
++/// al elegir.
++enum VehicleType {
++  /// Moto.
++  motorcycle('MOTO', 'Moto', '2DA'),
++
++  /// Automovil.
++  car('AUTOMOVIL', 'Automóvil', '3RA'),
++
++  /// Camioneta o pick-up, hasta 2.500 kg.
++  pickup('CAMIONETA', 'Camioneta / pick-up (hasta 2.500 kg)', '3RA'),
++
++  /// Van o furgoneta, hasta 2.500 kg.
++  van('VAN', 'Van / furgoneta (hasta 2.500 kg)', '3RA'),
++
++  /// Camion ligero, de 2.500 a 6.000 kg.
++  lightTruck('CAMION_LIGERO', 'Camión ligero (2.500 a 6.000 kg)', '4TA'),
++
++  /// Camion pesado, mas de 6.000 kg.
++  heavyTruck('CAMION', 'Camión pesado (más de 6.000 kg)', '5TA'),
++
++  /// Gandola o tractocamion.
++  semiTrailer('GANDOLA', 'Gandola / tractocamión', '5TA');
++
++  const VehicleType(this.code, this.label, this.license);
++
++  /// El codigo del core.
++  final String code;
++
++  /// Como se lee en la app.
++  final String label;
++
++  /// La licencia que exige: `2DA`, `3RA`, `4TA` o `5TA`.
++  final String license;
++
++  /// El tipo de [code], o `null` si esta version no lo conoce.
++  static VehicleType? fromCode(String? code) {
++    for (final type in values) {
++      if (type.code == code) return type;
++    }
++    return null;
++  }
++}
++
+ /// Cuanto se entrego de una factura (`estado` de la seccion de despachos).
+ enum DeliveryStatus {
+   /// Ninguna orden ni guia todavia.
+@@ -237,6 +284,7 @@ class DispatchTransport {
+     required this.driverId,
+     required this.driverName,
+     this.vehicle,
++    this.vehicleType,
+     this.vehicleBrand,
+     this.vehicleModel,
+     this.transportNumber,
+@@ -250,6 +298,9 @@ class DispatchTransport {
+   /// Descripcion del vehiculo, opcional.
+   final String? vehicle;
+ 
++  /// Tipo de vehiculo: de el sale la licencia que se exige (21/12).
++  final VehicleType? vehicleType;
++
+   /// Marca del vehiculo, opcional (18/12).
+   final String? vehicleBrand;
+ 
+@@ -277,6 +328,7 @@ class DispatchTransport {
+       other is DispatchTransport &&
+           other.plate == plate &&
+           other.vehicle == vehicle &&
++          other.vehicleType == vehicleType &&
+           other.vehicleBrand == vehicleBrand &&
+           other.vehicleModel == vehicleModel &&
+           other.transportNumber == transportNumber &&
+@@ -289,6 +341,7 @@ class DispatchTransport {
+   int get hashCode => Object.hash(
+     plate,
+     vehicle,
++    vehicleType,
+     vehicleBrand,
+     vehicleModel,
+     transportNumber,
+diff --git a/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart b/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart
+index bc7f07e..45595cc 100644
+--- a/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart
++++ b/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart
+@@ -15,14 +15,17 @@ import 'package:seniat/core/widgets/app_card.dart';
+ import 'package:seniat/core/widgets/app_checkbox.dart';
+ import 'package:seniat/core/widgets/app_text_field.dart';
+ import 'package:seniat/core/widgets/catalog_select_field.dart';
++import 'package:seniat/core/widgets/document_number_field.dart';
+ import 'package:seniat/core/widgets/empty_state_view.dart';
+ import 'package:seniat/core/widgets/info_banner.dart';
+ import 'package:seniat/core/widgets/process_scaffold.dart';
+ import 'package:seniat/core/widgets/segmented_choice.dart';
+ import 'package:seniat/core/widgets/upper_case_formatter.dart';
++import 'package:seniat/features/invoicing/domain/contingency_logic.dart';
+ import 'package:seniat/features/invoicing/domain/dispatch_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/invoice_draft_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/device_signer.dart';
+ import 'package:seniat/features/invoicing/presentation/dispatch_wizard_notifier.dart';
+@@ -279,12 +282,24 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+   final _transportNumber = TextEditingController();
+   final _driverId = TextEditingController();
+   final _driverName = TextEditingController();
+-  final _driverLicense = TextEditingController();
+   final _driverContact = TextEditingController();
+   final _transferDateText = TextEditingController();
+ 
+   late DispatchType _type = widget.initialType;
+ 
++  /// Las letras del documento, en el orden de Facturacion.
++  static const _documentTypes = ['V', 'E', 'J', 'P', 'G', 'C'];
++
++  /// La letra del RIF o la cedula del destinatario y del conductor.
++  String _recipientType = 'V';
++  String _driverType = 'V';
++  String? _recipientRifError;
++  String? _driverIdError;
++
++  /// El tipo de vehiculo: de el sale la licencia que se exige.
++  VehicleType? _vehicleType;
++  String? _vehicleTypeError;
++
+   /// Con factura es la venta. Sin factura, la orden y la guia arrancan sin
+   /// motivo: se elige (flujo unico, como en la web).
+   late DispatchReason? _reason = _withInvoice ? DispatchReason.sale : null;
+@@ -357,7 +372,6 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+       _transportNumber,
+       _driverId,
+       _driverName,
+-      _driverLicense,
+       _driverContact,
+       _transferDateText,
+     ]) {
+@@ -396,7 +410,7 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+           : null,
+       recipient: _asksRecipient
+           ? DispatchParty(
+-              taxId: _recipientRif.text.trim(),
++              taxId: clientTaxIdOf(_recipientType, _recipientRif.text),
+               name: _recipientName.text.trim(),
+             )
+           : null,
+@@ -413,12 +427,12 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+       transport: DispatchTransport(
+         plate: _plate.text.trim(),
+         vehicle: optionalText(_vehicle.text),
++        vehicleType: _vehicleType,
+         vehicleBrand: optionalText(_vehicleBrand.text),
+         vehicleModel: optionalText(_vehicleModel.text),
+         transportNumber: optionalText(_transportNumber.text),
+-        driverId: _driverId.text.trim(),
++        driverId: normalizeTaxId('$_driverType${_driverId.text.trim()}'),
+         driverName: _driverName.text.trim(),
+-        driverLicense: optionalText(_driverLicense.text),
+         driverContact: optionalText(_driverContact.text),
+       ),
+       lines: [
+@@ -470,14 +484,45 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+     });
+   }
+ 
++  /// Lo que falta o sobra en el RIF o la cedula del destinatario, o `null`.
++  String? _recipientProblem() {
++    if (!_asksRecipient) return null;
++    if (_recipientRif.text.trim().isEmpty) {
++      return 'Escribe el RIF o la cédula del destinatario.';
++    }
++    return isValidTaxId(clientTaxIdOf(_recipientType, _recipientRif.text))
++        ? null
++        : 'Revisa el RIF (la letra y los nueve dígitos) o la cédula.';
++  }
++
++  /// Lo que falta o sobra en la cedula del conductor, o `null`.
++  String? _driverProblem() {
++    final digits = _driverId.text.trim();
++    if (digits.isEmpty) return 'Escribe la cédula del conductor.';
++    return digits.length > 9
++        ? 'Revisa la cédula del conductor: la letra y hasta nueve dígitos.'
++        : null;
++  }
++
+   void _continue() {
+     final fieldsValid = _firstForm.currentState?.validate() ?? false;
+     final reasonMissing = _reason == null;
+-    setState(
+-      () =>
+-          _reasonError = reasonMissing ? 'Elige el motivo del traslado.' : null,
+-    );
+-    if (!fieldsValid || reasonMissing) return;
++    final recipientProblem = _recipientProblem();
++    final driverProblem = _driverProblem();
++    final vehicleMissing = _vehicleType == null;
++    setState(() {
++      _reasonError = reasonMissing ? 'Elige el motivo del traslado.' : null;
++      _recipientRifError = recipientProblem;
++      _driverIdError = driverProblem;
++      _vehicleTypeError = vehicleMissing ? 'Elige el tipo de vehículo.' : null;
++    });
++    if (!fieldsValid ||
++        reasonMissing ||
++        recipientProblem != null ||
++        driverProblem != null ||
++        vehicleMissing) {
++      return;
++    }
+     setState(() => _step = 2);
+   }
+ 
+@@ -646,14 +691,25 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+           ],
+           if (_asksRecipient) ...[
+             const Text('Destinatario', style: AppTypography.sectionTitle),
+-            _text(
+-              'dispatch_recipient_rif',
+-              'RIF o cédula',
+-              _recipientRif,
+-              hint: 'J412345678',
+-              code: true,
+-              maxLength: dispatchShortCodeMax,
+-              requiredMessage: 'Escribe el RIF del destinatario.',
++            DocumentNumberField(
++              typeKey: const Key('dispatch_recipient_rif_type'),
++              numberKey: const Key('dispatch_recipient_rif'),
++              label: 'RIF o cédula',
++              type: _recipientType,
++              types: _documentTypes,
++              hint: '123456789',
++              helperText: 'El RIF con sus 9 dígitos, o la cédula (V o E).',
++              controller: _recipientRif,
++              errorText: _recipientRifError,
++              onTypeChanged: (type) => setState(() {
++                _recipientType = type;
++                _recipientRifError = null;
++              }),
++              onChanged: (_) {
++                if (_recipientRifError != null) {
++                  setState(() => _recipientRifError = null);
++                }
++              },
+             ),
+             _text(
+               'dispatch_recipient_name',
+@@ -682,6 +738,57 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+             onTap: () => unawaited(_pickDate()),
+           ),
+           const Text('Vehículo', style: AppTypography.sectionTitle),
++          CatalogSelectField(
++            fieldKey: 'dispatch_vehicle_type',
++            label: 'Tipo de vehículo',
++            placeholder: 'Elige el tipo',
++            options: [
++              for (final t in VehicleType.values)
++                CatalogOption(code: t.code, label: t.label),
++            ],
++            value: switch (_vehicleType) {
++              final t? => CatalogOption(code: t.code, label: t.label),
++              null => null,
++            },
++            onChanged: (option) => setState(() {
++              _vehicleType = VehicleType.fromCode(option.code);
++              _vehicleTypeError = null;
++            }),
++            onRetry: () {},
++          ),
++          if (_vehicleTypeError case final error?)
++            Text(
++              error,
++              key: const Key('dispatch_vehicle_type_error'),
++              style: AppTypography.cardDescription.copyWith(
++                color: AppColors.error,
++              ),
++            ),
++          InfoBanner.info(
++            key: const Key('dispatch_vehicle_license'),
++            icon: LucideIcons.idCard,
++            child: Text.rich(
++              TextSpan(
++                children: switch (_vehicleType) {
++                  final t? => [
++                    const TextSpan(text: 'Licencia requerida: '),
++                    TextSpan(
++                      text: dispatchLicenseText(t.license),
++                      style: const TextStyle(fontWeight: FontWeight.w700),
++                    ),
++                    const TextSpan(text: ' · según el tipo de vehículo'),
++                  ],
++                  null => [
++                    const TextSpan(
++                      text:
++                          'La licencia se determina según el tipo de vehículo.',
++                    ),
++                  ],
++                },
++              ),
++              style: AppTypography.cardDescription,
++            ),
++          ),
+           _text(
+             'dispatch_vehicle',
+             'Vehículo (opcional)',
+@@ -726,21 +833,23 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+             maxLength: dispatchNameMax,
+             requiredMessage: 'Escribe el nombre del conductor.',
+           ),
+-          _text(
+-            'dispatch_driver_id',
+-            'Cédula del conductor',
+-            _driverId,
+-            hint: 'V12345678',
+-            code: true,
+-            maxLength: dispatchShortCodeMax,
+-            requiredMessage: 'Escribe la cédula del conductor.',
+-          ),
+-          _text(
+-            'dispatch_driver_license',
+-            'Tipo de licencia (opcional)',
+-            _driverLicense,
+-            hint: '5.ª',
+-            maxLength: dispatchTransportFieldMax,
++          DocumentNumberField(
++            typeKey: const Key('dispatch_driver_id_type'),
++            numberKey: const Key('dispatch_driver_id'),
++            label: 'Cédula del conductor',
++            type: _driverType,
++            types: _documentTypes,
++            controller: _driverId,
++            errorText: _driverIdError,
++            onTypeChanged: (type) => setState(() {
++              _driverType = type;
++              _driverIdError = null;
++            }),
++            onChanged: (_) {
++              if (_driverIdError != null) {
++                setState(() => _driverIdError = null);
++              }
++            },
+           ),
+           _text(
+             'dispatch_driver_contact',
+diff --git a/test/features/invoicing/data/dispatch_transport_dto_test.dart b/test/features/invoicing/data/dispatch_transport_dto_test.dart
+index c043e9f..fba107b 100644
+--- a/test/features/invoicing/data/dispatch_transport_dto_test.dart
++++ b/test/features/invoicing/data/dispatch_transport_dto_test.dart
+@@ -13,6 +13,7 @@ DispatchRequest _request(DispatchTransport transport) => DispatchRequest(
+ );
+ 
+ void main() {
++  vehicleTypeTests();
+   group('transporte ampliado (18/12)', () {
+     test('lee marca, modelo, nº de transporte, licencia y contacto', () {
+       final d = sampleDispatch(
+@@ -92,3 +93,72 @@ void main() {
+     });
+   });
+ }
++
++void vehicleTypeTests() {
++  group('tipo de vehículo y licencia (21/12)', () {
++    test('cada tipo exige su grado de licencia', () {
++      expect(
++        {for (final t in VehicleType.values) t.code: t.license},
++        {
++          'MOTO': '2DA',
++          'AUTOMOVIL': '3RA',
++          'CAMIONETA': '3RA',
++          'VAN': '3RA',
++          'CAMION_LIGERO': '4TA',
++          'CAMION': '5TA',
++          'GANDOLA': '5TA',
++        },
++      );
++    });
++
++    test('lee el tipo de vehículo; uno que la app no conoce queda vacío', () {
++      final known = sampleDispatch(
++        extra: const {
++          'transporte': {
++            'placa': 'AB123CD',
++            'tipoVehiculo': 'CAMION_LIGERO',
++            'conductorCedula': 'V12345678',
++            'conductorNombre': 'PEDRO PÉREZ',
++            'licencia': '4TA',
++          },
++        },
++      );
++      expect(known.transport.vehicleType, VehicleType.lightTruck);
++      expect(known.transport.driverLicense, '4TA');
++
++      final unknown = sampleDispatch(
++        extra: const {
++          'transporte': {
++            'placa': 'AB123CD',
++            'tipoVehiculo': 'DRON',
++            'conductorCedula': 'V12345678',
++            'conductorNombre': 'PEDRO PÉREZ',
++          },
++        },
++      );
++      expect(unknown.transport.vehicleType, isNull);
++    });
++
++    test('el cuerpo manda el tipo y la licencia que le toca', () {
++      const key = ConversionAuthorization.key('1234');
++      final body = DispatchDto.requestBody(
++        _request(
++          const DispatchTransport(
++            plate: 'AB123CD',
++            vehicleType: VehicleType.motorcycle,
++            driverId: 'V12345678',
++            driverName: 'Pedro Pérez',
++          ),
++        ),
++        key,
++      );
++      expect(body['transporte'], {
++        'placa': 'AB123CD',
++        'tipoVehiculo': 'MOTO',
++        'conductorCedula': 'V12345678',
++        'conductorNombre': 'Pedro Pérez',
++        'licencia': '2DA',
++      });
++    });
++  });
++}
+diff --git a/test/features/invoicing/domain/dispatch_logic_test.dart b/test/features/invoicing/domain/dispatch_logic_test.dart
+index 2e389fe..2b3a678 100644
+--- a/test/features/invoicing/domain/dispatch_logic_test.dart
++++ b/test/features/invoicing/domain/dispatch_logic_test.dart
+@@ -439,6 +439,37 @@ void main() {
+       ]);
+     });
+ 
++    test(
++      'el tipo de vehículo va en la primera línea y la licencia sale de él',
++      () {
++        final lines = dispatchTransportLines(
++          const DispatchTransport(
++            plate: 'AB123CD',
++            vehicle: 'Camión NPR blanco',
++            vehicleType: VehicleType.lightTruck,
++            driverId: 'V12345678',
++            driverName: 'Pedro Pérez',
++          ),
++        );
++
++        expect(lines.vehicle, [
++          [
++            ('Tipo de vehículo', 'Camión ligero (2.500 a 6.000 kg)'),
++            ('Vehículo', 'Camión NPR blanco'),
++          ],
++          [('Placa', 'AB123CD')],
++        ]);
++        expect(lines.driver, [
++          [('Nombre', 'Pedro Pérez')],
++          [
++            ('Identificación', 'V12345678'),
++            ('Tipo de licencia', '4TA · 4.º grado'),
++          ],
++        ]);
++        expect(dispatchLicenseText('5.ª'), '5.ª');
++      },
++    );
++
+     test('un despacho de antes (placa y conductor) no deja líneas vacías', () {
+       const old = DispatchTransport(
+         plate: 'AB123CD',
+diff --git a/test/features/invoicing/presentation/dispatch_screens_test.dart b/test/features/invoicing/presentation/dispatch_screens_test.dart
+index 3f2219b..0ce204f 100644
+--- a/test/features/invoicing/presentation/dispatch_screens_test.dart
++++ b/test/features/invoicing/presentation/dispatch_screens_test.dart
+@@ -12,6 +12,7 @@ import 'package:seniat/core/theme/app_theme.dart';
+ import 'package:seniat/core/widgets/app_button.dart';
+ import 'package:seniat/core/widgets/app_checkbox.dart';
+ import 'package:seniat/core/widgets/app_text_field.dart';
++import 'package:seniat/core/widgets/document_number_field.dart';
+ import 'package:seniat/features/invoicing/domain/dispatch_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+@@ -133,10 +134,23 @@ Future<void> _type(WidgetTester tester, String key, String text) async {
+   await tester.pump();
+ }
+ 
++/// El RIF del destinatario: la letra de la hoja y los digitos.
++Future<void> _recipient(
++  WidgetTester tester,
++  String letter,
++  String digits,
++) async {
++  await _tap(tester, 'dispatch_recipient_rif_type');
++  await tester.tap(find.text(documentTypeNames[letter]!).last);
++  await tester.pumpAndSettle();
++  await _type(tester, 'dispatch_recipient_rif', digits);
++}
++
+ Future<void> _fillTransport(WidgetTester tester) async {
+   await _type(tester, 'dispatch_destination', 'Calle 2, Valencia');
++  await chooseCatalogOption(tester, 'dispatch_vehicle_type', 'Moto');
+   await _type(tester, 'dispatch_plate', 'ab123cd');
+-  await _type(tester, 'dispatch_driver_id', 'V12345678');
++  await _type(tester, 'dispatch_driver_id', '12345678');
+   await _type(tester, 'dispatch_driver_name', 'PEDRO PÉREZ');
+ }
+ 
+@@ -784,6 +798,77 @@ void main() {
+       expect(find.byKey(const Key('dispatch_new_has_guide')), findsNothing);
+     });
+ 
++    testWidgets(
++      'el tipo de vehiculo es obligatorio y dice la licencia (21/12)',
++      (
++        tester,
++      ) async {
++        await _pump(
++          tester,
++          const DispatchNewScreen(type: DispatchType.dispatchGuide),
++        );
++        expect(
++          find.text('La licencia se determina según el tipo de vehículo.'),
++          findsOneWidget,
++        );
++
++        await _tap(tester, 'dispatch_continue');
++        expect(find.text('Elige el tipo de vehículo.'), findsOneWidget);
++
++        await chooseCatalogOption(tester, 'dispatch_vehicle_type', 'Moto');
++        expect(find.text('Elige el tipo de vehículo.'), findsNothing);
++        expect(find.textContaining('2DA · 2.º grado'), findsOneWidget);
++
++        await chooseCatalogOption(
++          tester,
++          'dispatch_vehicle_type',
++          'Camión ligero (2.500 a 6.000 kg)',
++        );
++        expect(find.textContaining('4TA · 4.º grado'), findsOneWidget);
++        expect(find.textContaining('2DA'), findsNothing);
++      },
++    );
++
++    testWidgets(
++      'el RIF y la cedula llevan la letra como en Facturacion (21/12)',
++      (
++        tester,
++      ) async {
++        await _pump(
++          tester,
++          const DispatchNewScreen(type: DispatchType.dispatchGuide),
++        );
++
++        for (final key in [
++          'dispatch_recipient_rif_type',
++          'dispatch_driver_id_type',
++        ]) {
++          await _tap(tester, key);
++          final names = [
++            for (final letter in ['V', 'E', 'J', 'P', 'G', 'C'])
++              documentTypeNames[letter]!,
++          ];
++          final tops = [
++            for (final name in names)
++              tester.getTopLeft(find.text(name).last).dy,
++          ];
++          expect(tops, orderedEquals([...tops]..sort()));
++          await tester.tap(find.text('Pasaporte').last);
++          await tester.pumpAndSettle();
++        }
++
++        await _type(tester, 'dispatch_recipient_rif', '12345');
++        await _tap(tester, 'dispatch_continue');
++        expect(
++          find.text(
++            'Revisa el RIF (la letra y los nueve dígitos) o la cédula.',
++          ),
++          findsOneWidget,
++        );
++        expect(find.text('Escribe la cédula del conductor.'), findsOneWidget);
++      },
++    );
++
+     testWidgets('la guia pide destinatario y motivo y manda el emisor', (
+       tester,
+     ) async {
+@@ -800,10 +885,13 @@ void main() {
+       );
+ 
+       await _tap(tester, 'dispatch_continue');
+-      expect(find.text('Escribe el RIF del destinatario.'), findsOneWidget);
++      expect(
++        find.text('Escribe el RIF o la cédula del destinatario.'),
++        findsOneWidget,
++      );
+       expect(find.text('Selecciona una opción.'), findsOneWidget);
+ 
+-      await _type(tester, 'dispatch_recipient_rif', 'j-41234567-8');
++      await _recipient(tester, 'J', '412345678');
+       await _type(tester, 'dispatch_recipient_name', 'CLIENTE C.A.');
+       await chooseCatalogOption(tester, 'dispatch_reason', 'Otro');
+       await _type(tester, 'dispatch_reason_text', 'Exhibición en feria');
+@@ -880,7 +968,7 @@ void main() {
+ 
+       // El tipo es una opcion del mismo asistente.
+       await _tap(tester, 'dispatch_type_ORDEN_ENTREGA');
+-      await _type(tester, 'dispatch_recipient_rif', 'J412345678');
++      await _recipient(tester, 'J', '412345678');
+       await _type(tester, 'dispatch_recipient_name', 'CLIENTE C.A.');
+       await chooseCatalogOption(tester, 'dispatch_reason', 'Venta');
+       await _fillTransport(tester);
+@@ -998,7 +1086,7 @@ void main() {
+         size: const Size(320, 6000),
+         textScale: 1.6,
+       );
+-      await _type(tester, 'dispatch_recipient_rif', 'J412345678');
++      await _recipient(tester, 'J', '412345678');
+       await _type(tester, 'dispatch_recipient_name', 'CLIENTE C.A.');
+       await chooseCatalogOption(tester, 'dispatch_reason', 'Venta');
+       await _fillTransport(tester);
+-- 
+2.56.1.windows.1
+

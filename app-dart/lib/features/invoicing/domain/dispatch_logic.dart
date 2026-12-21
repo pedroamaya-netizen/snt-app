@@ -636,6 +636,20 @@ typedef DispatchTransportLines = ({
   List<List<(String, String)>> driver,
 });
 
+const Map<String, String> _licenseGrades = {
+  '2DA': '2.º grado',
+  '3RA': '3.er grado',
+  '4TA': '4.º grado',
+  '5TA': '5.º grado',
+};
+
+/// La licencia como se lee: `2DA · 2.º grado`. Un valor que la app no conoce
+/// (otro texto que mande el core) se muestra tal cual.
+String dispatchLicenseText(String license) {
+  final grade = _licenseGrades[license.trim().toUpperCase()];
+  return grade == null ? license : '${license.trim().toUpperCase()} · $grade';
+}
+
 /// Arma [DispatchTransportLines] con el transporte [t].
 DispatchTransportLines dispatchTransportLines(DispatchTransport t) {
   String? value(String? text) =>
@@ -649,16 +663,23 @@ DispatchTransportLines dispatchTransportLines(DispatchTransport t) {
   ].where((row) => row.isNotEmpty).toList();
   return (
     vehicle: lines([
-      [('Vehículo', t.vehicle)],
+      [('Tipo de vehículo', t.vehicleType?.label), ('Vehículo', t.vehicle)],
       [('Marca', t.vehicleBrand), ('Modelo', t.vehicleModel)],
       [('Placa', t.plate), ('Nº de transporte', t.transportNumber)],
     ]),
     driver: lines([
       [('Nombre', t.driverName)],
-      [('Identificación', t.driverId), ('Tipo de licencia', t.driverLicense)],
+      [('Identificación', t.driverId), ('Tipo de licencia', _licenseOf(t))],
       [('Nro. de contacto', t.driverContact)],
     ]),
   );
+}
+
+String? _licenseOf(DispatchTransport t) {
+  final license = t.vehicleType?.license ?? t.driverLicense;
+  return license == null || license.trim().isEmpty
+      ? null
+      : dispatchLicenseText(license);
 }
 
 /// El transporte como `(rotulo, valor)`, uno por dato, para las pantallas que

@@ -12,6 +12,7 @@ import 'package:seniat/core/theme/app_theme.dart';
 import 'package:seniat/core/widgets/app_button.dart';
 import 'package:seniat/core/widgets/app_checkbox.dart';
 import 'package:seniat/core/widgets/app_text_field.dart';
+import 'package:seniat/core/widgets/document_number_field.dart';
 import 'package:seniat/features/invoicing/domain/dispatch_logic.dart';
 import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
 import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
@@ -133,10 +134,23 @@ Future<void> _type(WidgetTester tester, String key, String text) async {
   await tester.pump();
 }
 
+/// El RIF del destinatario: la letra de la hoja y los digitos.
+Future<void> _recipient(
+  WidgetTester tester,
+  String letter,
+  String digits,
+) async {
+  await _tap(tester, 'dispatch_recipient_rif_type');
+  await tester.tap(find.text(documentTypeNames[letter]!).last);
+  await tester.pumpAndSettle();
+  await _type(tester, 'dispatch_recipient_rif', digits);
+}
+
 Future<void> _fillTransport(WidgetTester tester) async {
   await _type(tester, 'dispatch_destination', 'Calle 2, Valencia');
+  await chooseCatalogOption(tester, 'dispatch_vehicle_type', 'Moto');
   await _type(tester, 'dispatch_plate', 'ab123cd');
-  await _type(tester, 'dispatch_driver_id', 'V12345678');
+  await _type(tester, 'dispatch_driver_id', '12345678');
   await _type(tester, 'dispatch_driver_name', 'PEDRO PÉREZ');
 }
 
@@ -784,6 +798,77 @@ void main() {
       expect(find.byKey(const Key('dispatch_new_has_guide')), findsNothing);
     });
 
+    testWidgets(
+      'el tipo de vehiculo es obligatorio y dice la licencia (21/12)',
+      (
+        tester,
+      ) async {
+        await _pump(
+          tester,
+          const DispatchNewScreen(type: DispatchType.dispatchGuide),
+        );
+        expect(
+          find.text('La licencia se determina según el tipo de vehículo.'),
+          findsOneWidget,
+        );
+
+        await _tap(tester, 'dispatch_continue');
+        expect(find.text('Elige el tipo de vehículo.'), findsOneWidget);
+
+        await chooseCatalogOption(tester, 'dispatch_vehicle_type', 'Moto');
+        expect(find.text('Elige el tipo de vehículo.'), findsNothing);
+        expect(find.textContaining('2DA · 2.º grado'), findsOneWidget);
+
+        await chooseCatalogOption(
+          tester,
+          'dispatch_vehicle_type',
+          'Camión ligero (2.500 a 6.000 kg)',
+        );
+        expect(find.textContaining('4TA · 4.º grado'), findsOneWidget);
+        expect(find.textContaining('2DA'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'el RIF y la cedula llevan la letra como en Facturacion (21/12)',
+      (
+        tester,
+      ) async {
+        await _pump(
+          tester,
+          const DispatchNewScreen(type: DispatchType.dispatchGuide),
+        );
+
+        for (final key in [
+          'dispatch_recipient_rif_type',
+          'dispatch_driver_id_type',
+        ]) {
+          await _tap(tester, key);
+          final names = [
+            for (final letter in ['V', 'E', 'J', 'P', 'G', 'C'])
+              documentTypeNames[letter]!,
+          ];
+          final tops = [
+            for (final name in names)
+              tester.getTopLeft(find.text(name).last).dy,
+          ];
+          expect(tops, orderedEquals([...tops]..sort()));
+          await tester.tap(find.text('Pasaporte').last);
+          await tester.pumpAndSettle();
+        }
+
+        await _type(tester, 'dispatch_recipient_rif', '12345');
+        await _tap(tester, 'dispatch_continue');
+        expect(
+          find.text(
+            'Revisa el RIF (la letra y los nueve dígitos) o la cédula.',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Escribe la cédula del conductor.'), findsOneWidget);
+      },
+    );
+
     testWidgets('la guia pide destinatario y motivo y manda el emisor', (
       tester,
     ) async {
@@ -800,10 +885,13 @@ void main() {
       );
 
       await _tap(tester, 'dispatch_continue');
-      expect(find.text('Escribe el RIF del destinatario.'), findsOneWidget);
+      expect(
+        find.text('Escribe el RIF o la cédula del destinatario.'),
+        findsOneWidget,
+      );
       expect(find.text('Selecciona una opción.'), findsOneWidget);
 
-      await _type(tester, 'dispatch_recipient_rif', 'j-41234567-8');
+      await _recipient(tester, 'J', '412345678');
       await _type(tester, 'dispatch_recipient_name', 'CLIENTE C.A.');
       await chooseCatalogOption(tester, 'dispatch_reason', 'Otro');
       await _type(tester, 'dispatch_reason_text', 'Exhibición en feria');
@@ -880,7 +968,7 @@ void main() {
 
       // El tipo es una opcion del mismo asistente.
       await _tap(tester, 'dispatch_type_ORDEN_ENTREGA');
-      await _type(tester, 'dispatch_recipient_rif', 'J412345678');
+      await _recipient(tester, 'J', '412345678');
       await _type(tester, 'dispatch_recipient_name', 'CLIENTE C.A.');
       await chooseCatalogOption(tester, 'dispatch_reason', 'Venta');
       await _fillTransport(tester);
@@ -998,7 +1086,7 @@ void main() {
         size: const Size(320, 6000),
         textScale: 1.6,
       );
-      await _type(tester, 'dispatch_recipient_rif', 'J412345678');
+      await _recipient(tester, 'J', '412345678');
       await _type(tester, 'dispatch_recipient_name', 'CLIENTE C.A.');
       await chooseCatalogOption(tester, 'dispatch_reason', 'Venta');
       await _fillTransport(tester);

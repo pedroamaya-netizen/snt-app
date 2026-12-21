@@ -328,3 +328,7 @@ PROPUESTAS: `GET /api/invoicing/books/periods`, `GET …/periods/{AAAAMM}`, `POS
 reintento automático). Con 404/501 vuelve a calcular los meses en el teléfono y no muestra «Cerrar el mes». Las reglas
 (PERIODO_EN_CURSO, PERIODO_SIN_MOVIMIENTO, PERIODO_YA_CERRADO) son del core. Por acordar: publicar las tres rutas; si cerrar exige
 permiso propio o firma; si el mes en curso puede cerrarse.
+
+## 20. Despachos: tipo de vehículo, licencia y documento con letra
+**Qué necesita el core**
+Rama `despachos-vehiculo-documento` (encima de `documentos-reglas`). `transporte` suma `tipoVehiculo` (MOTO, AUTOMOVIL, CAMIONETA, VAN, CAMION_LIGERO, CAMION, GANDOLA); la app lo exige y lo manda junto con `licencia` (2DA, 3RA, 4TA, 5TA) tomada de esa tabla. Regla recibida el 16/12/2026 (Ley de Transporte Terrestre, art. 67 y su Reglamento); la cita está sin verificar contra la Gaceta. Por acordar con Guillermo y Teo: que el core valide el tipo (TIPO_VEHICULO_INVALIDO), fije él la licencia y devuelva ambos campos; si el tipo es obligatorio en el core; y confirmar la tabla de grados con Tributario. El campo libre de licencia ya no está en la app. Además, el RIF o cédula del destinatario y la cédula del conductor se piden con letra (V, E, J, P, G, C) como en Facturación: el destinatario viaja como RIF (la cédula V/E se convierte a su RIF de 9 dígitos) y la cédula del conductor como letra más dígitos (V12345678).

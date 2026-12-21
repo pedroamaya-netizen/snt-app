@@ -15,14 +15,17 @@ import 'package:seniat/core/widgets/app_card.dart';
 import 'package:seniat/core/widgets/app_checkbox.dart';
 import 'package:seniat/core/widgets/app_text_field.dart';
 import 'package:seniat/core/widgets/catalog_select_field.dart';
+import 'package:seniat/core/widgets/document_number_field.dart';
 import 'package:seniat/core/widgets/empty_state_view.dart';
 import 'package:seniat/core/widgets/info_banner.dart';
 import 'package:seniat/core/widgets/process_scaffold.dart';
 import 'package:seniat/core/widgets/segmented_choice.dart';
 import 'package:seniat/core/widgets/upper_case_formatter.dart';
+import 'package:seniat/features/invoicing/domain/contingency_logic.dart';
 import 'package:seniat/features/invoicing/domain/dispatch_logic.dart';
 import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
 import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+import 'package:seniat/features/invoicing/domain/invoice_draft_logic.dart';
 import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
 import 'package:seniat/features/invoicing/presentation/device_signer.dart';
 import 'package:seniat/features/invoicing/presentation/dispatch_wizard_notifier.dart';
@@ -279,11 +282,23 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
   final _transportNumber = TextEditingController();
   final _driverId = TextEditingController();
   final _driverName = TextEditingController();
-  final _driverLicense = TextEditingController();
   final _driverContact = TextEditingController();
   final _transferDateText = TextEditingController();
 
   late DispatchType _type = widget.initialType;
+
+  /// Las letras del documento, en el orden de Facturacion.
+  static const _documentTypes = ['V', 'E', 'J', 'P', 'G', 'C'];
+
+  /// La letra del RIF o la cedula del destinatario y del conductor.
+  String _recipientType = 'V';
+  String _driverType = 'V';
+  String? _recipientRifError;
+  String? _driverIdError;
+
+  /// El tipo de vehiculo: de el sale la licencia que se exige.
+  VehicleType? _vehicleType;
+  String? _vehicleTypeError;
 
   /// Con factura es la venta. Sin factura, la orden y la guia arrancan sin
   /// motivo: se elige (flujo unico, como en la web).
@@ -357,7 +372,6 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
       _transportNumber,
       _driverId,
       _driverName,
-      _driverLicense,
       _driverContact,
       _transferDateText,
     ]) {
@@ -396,7 +410,7 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
           : null,
       recipient: _asksRecipient
           ? DispatchParty(
-              taxId: _recipientRif.text.trim(),
+              taxId: clientTaxIdOf(_recipientType, _recipientRif.text),
               name: _recipientName.text.trim(),
             )
           : null,
@@ -413,12 +427,12 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
       transport: DispatchTransport(
         plate: _plate.text.trim(),
         vehicle: optionalText(_vehicle.text),
+        vehicleType: _vehicleType,
         vehicleBrand: optionalText(_vehicleBrand.text),
         vehicleModel: optionalText(_vehicleModel.text),
         transportNumber: optionalText(_transportNumber.text),
-        driverId: _driverId.text.trim(),
+        driverId: normalizeTaxId('$_driverType${_driverId.text.trim()}'),
         driverName: _driverName.text.trim(),
-        driverLicense: optionalText(_driverLicense.text),
         driverContact: optionalText(_driverContact.text),
       ),
       lines: [
@@ -470,14 +484,45 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
     });
   }
 
+  /// Lo que falta o sobra en el RIF o la cedula del destinatario, o `null`.
+  String? _recipientProblem() {
+    if (!_asksRecipient) return null;
+    if (_recipientRif.text.trim().isEmpty) {
+      return 'Escribe el RIF o la cédula del destinatario.';
+    }
+    return isValidTaxId(clientTaxIdOf(_recipientType, _recipientRif.text))
+        ? null
+        : 'Revisa el RIF (la letra y los nueve dígitos) o la cédula.';
+  }
+
+  /// Lo que falta o sobra en la cedula del conductor, o `null`.
+  String? _driverProblem() {
+    final digits = _driverId.text.trim();
+    if (digits.isEmpty) return 'Escribe la cédula del conductor.';
+    return digits.length > 9
+        ? 'Revisa la cédula del conductor: la letra y hasta nueve dígitos.'
+        : null;
+  }
+
   void _continue() {
     final fieldsValid = _firstForm.currentState?.validate() ?? false;
     final reasonMissing = _reason == null;
-    setState(
-      () =>
-          _reasonError = reasonMissing ? 'Elige el motivo del traslado.' : null,
-    );
-    if (!fieldsValid || reasonMissing) return;
+    final recipientProblem = _recipientProblem();
+    final driverProblem = _driverProblem();
+    final vehicleMissing = _vehicleType == null;
+    setState(() {
+      _reasonError = reasonMissing ? 'Elige el motivo del traslado.' : null;
+      _recipientRifError = recipientProblem;
+      _driverIdError = driverProblem;
+      _vehicleTypeError = vehicleMissing ? 'Elige el tipo de vehículo.' : null;
+    });
+    if (!fieldsValid ||
+        reasonMissing ||
+        recipientProblem != null ||
+        driverProblem != null ||
+        vehicleMissing) {
+      return;
+    }
     setState(() => _step = 2);
   }
 
@@ -646,14 +691,25 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
           ],
           if (_asksRecipient) ...[
             const Text('Destinatario', style: AppTypography.sectionTitle),
-            _text(
-              'dispatch_recipient_rif',
-              'RIF o cédula',
-              _recipientRif,
-              hint: 'J412345678',
-              code: true,
-              maxLength: dispatchShortCodeMax,
-              requiredMessage: 'Escribe el RIF del destinatario.',
+            DocumentNumberField(
+              typeKey: const Key('dispatch_recipient_rif_type'),
+              numberKey: const Key('dispatch_recipient_rif'),
+              label: 'RIF o cédula',
+              type: _recipientType,
+              types: _documentTypes,
+              hint: '123456789',
+              helperText: 'El RIF con sus 9 dígitos, o la cédula (V o E).',
+              controller: _recipientRif,
+              errorText: _recipientRifError,
+              onTypeChanged: (type) => setState(() {
+                _recipientType = type;
+                _recipientRifError = null;
+              }),
+              onChanged: (_) {
+                if (_recipientRifError != null) {
+                  setState(() => _recipientRifError = null);
+                }
+              },
             ),
             _text(
               'dispatch_recipient_name',
@@ -682,6 +738,57 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
             onTap: () => unawaited(_pickDate()),
           ),
           const Text('Vehículo', style: AppTypography.sectionTitle),
+          CatalogSelectField(
+            fieldKey: 'dispatch_vehicle_type',
+            label: 'Tipo de vehículo',
+            placeholder: 'Elige el tipo',
+            options: [
+              for (final t in VehicleType.values)
+                CatalogOption(code: t.code, label: t.label),
+            ],
+            value: switch (_vehicleType) {
+              final t? => CatalogOption(code: t.code, label: t.label),
+              null => null,
+            },
+            onChanged: (option) => setState(() {
+              _vehicleType = VehicleType.fromCode(option.code);
+              _vehicleTypeError = null;
+            }),
+            onRetry: () {},
+          ),
+          if (_vehicleTypeError case final error?)
+            Text(
+              error,
+              key: const Key('dispatch_vehicle_type_error'),
+              style: AppTypography.cardDescription.copyWith(
+                color: AppColors.error,
+              ),
+            ),
+          InfoBanner.info(
+            key: const Key('dispatch_vehicle_license'),
+            icon: LucideIcons.idCard,
+            child: Text.rich(
+              TextSpan(
+                children: switch (_vehicleType) {
+                  final t? => [
+                    const TextSpan(text: 'Licencia requerida: '),
+                    TextSpan(
+                      text: dispatchLicenseText(t.license),
+                      style: const TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const TextSpan(text: ' · según el tipo de vehículo'),
+                  ],
+                  null => [
+                    const TextSpan(
+                      text:
+                          'La licencia se determina según el tipo de vehículo.',
+                    ),
+                  ],
+                },
+              ),
+              style: AppTypography.cardDescription,
+            ),
+          ),
           _text(
             'dispatch_vehicle',
             'Vehículo (opcional)',
@@ -726,21 +833,23 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
             maxLength: dispatchNameMax,
             requiredMessage: 'Escribe el nombre del conductor.',
           ),
-          _text(
-            'dispatch_driver_id',
-            'Cédula del conductor',
-            _driverId,
-            hint: 'V12345678',
-            code: true,
-            maxLength: dispatchShortCodeMax,
-            requiredMessage: 'Escribe la cédula del conductor.',
-          ),
-          _text(
-            'dispatch_driver_license',
-            'Tipo de licencia (opcional)',
-            _driverLicense,
-            hint: '5.ª',
-            maxLength: dispatchTransportFieldMax,
+          DocumentNumberField(
+            typeKey: const Key('dispatch_driver_id_type'),
+            numberKey: const Key('dispatch_driver_id'),
+            label: 'Cédula del conductor',
+            type: _driverType,
+            types: _documentTypes,
+            controller: _driverId,
+            errorText: _driverIdError,
+            onTypeChanged: (type) => setState(() {
+              _driverType = type;
+              _driverIdError = null;
+            }),
+            onChanged: (_) {
+              if (_driverIdError != null) {
+                setState(() => _driverIdError = null);
+              }
+            },
           ),
           _text(
             'dispatch_driver_contact',

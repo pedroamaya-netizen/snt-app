@@ -13,6 +13,7 @@ DispatchRequest _request(DispatchTransport transport) => DispatchRequest(
 );
 
 void main() {
+  vehicleTypeTests();
   group('transporte ampliado (18/12)', () {
     test('lee marca, modelo, nº de transporte, licencia y contacto', () {
       final d = sampleDispatch(
@@ -88,6 +89,75 @@ void main() {
         'placa': 'AB123CD',
         'conductorCedula': 'V12345678',
         'conductorNombre': 'Pedro Pérez',
+      });
+    });
+  });
+}
+
+void vehicleTypeTests() {
+  group('tipo de vehículo y licencia (21/12)', () {
+    test('cada tipo exige su grado de licencia', () {
+      expect(
+        {for (final t in VehicleType.values) t.code: t.license},
+        {
+          'MOTO': '2DA',
+          'AUTOMOVIL': '3RA',
+          'CAMIONETA': '3RA',
+          'VAN': '3RA',
+          'CAMION_LIGERO': '4TA',
+          'CAMION': '5TA',
+          'GANDOLA': '5TA',
+        },
+      );
+    });
+
+    test('lee el tipo de vehículo; uno que la app no conoce queda vacío', () {
+      final known = sampleDispatch(
+        extra: const {
+          'transporte': {
+            'placa': 'AB123CD',
+            'tipoVehiculo': 'CAMION_LIGERO',
+            'conductorCedula': 'V12345678',
+            'conductorNombre': 'PEDRO PÉREZ',
+            'licencia': '4TA',
+          },
+        },
+      );
+      expect(known.transport.vehicleType, VehicleType.lightTruck);
+      expect(known.transport.driverLicense, '4TA');
+
+      final unknown = sampleDispatch(
+        extra: const {
+          'transporte': {
+            'placa': 'AB123CD',
+            'tipoVehiculo': 'DRON',
+            'conductorCedula': 'V12345678',
+            'conductorNombre': 'PEDRO PÉREZ',
+          },
+        },
+      );
+      expect(unknown.transport.vehicleType, isNull);
+    });
+
+    test('el cuerpo manda el tipo y la licencia que le toca', () {
+      const key = ConversionAuthorization.key('1234');
+      final body = DispatchDto.requestBody(
+        _request(
+          const DispatchTransport(
+            plate: 'AB123CD',
+            vehicleType: VehicleType.motorcycle,
+            driverId: 'V12345678',
+            driverName: 'Pedro Pérez',
+          ),
+        ),
+        key,
+      );
+      expect(body['transporte'], {
+        'placa': 'AB123CD',
+        'tipoVehiculo': 'MOTO',
+        'conductorCedula': 'V12345678',
+        'conductorNombre': 'Pedro Pérez',
+        'licencia': '2DA',
       });
     });
   });

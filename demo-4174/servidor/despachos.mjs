@@ -221,15 +221,20 @@ function armar(store, rif, body, at) {
 
   const mensajeTransporte = 'Indique el transporte: placa, cédula y nombre del conductor.'
   const tr = body.transporte
+  // Regla recibida el 16/12/2026 (cita sin verificar contra la Gaceta): el tipo de vehículo fija la licencia que se exige.
+  const TIPOS_VEHICULO = { MOTO: '2DA', AUTOMOVIL: '3RA', CAMIONETA: '3RA', VAN: '3RA', CAMION_LIGERO: '4TA', CAMION: '5TA', GANDOLA: '5TA' }
+  const tipoVehiculo = vacio(tr.tipoVehiculo) ? null : String(tr.tipoVehiculo)
+  if (tipoVehiculo && !(tipoVehiculo in TIPOS_VEHICULO)) throw regla('TIPO_VEHICULO_INVALIDO', 'El tipo de vehículo no es válido.')
   const transporte = {
     placa: obligatorio('transporte.placa', tr.placa, 15, 'TRANSPORTE_REQUERIDO', mensajeTransporte),
     vehiculo: opcional('transporte.vehiculo', tr.vehiculo, 100),
+    tipoVehiculo,
     marca: opcional('transporte.marca', tr.marca, 50),
     modelo: opcional('transporte.modelo', tr.modelo, 50),
     numeroTransporte: opcional('transporte.numeroTransporte', tr.numeroTransporte, 50),
     conductorCedula: obligatorio('transporte.conductorCedula', tr.conductorCedula, 15, 'TRANSPORTE_REQUERIDO', mensajeTransporte),
     conductorNombre: obligatorio('transporte.conductorNombre', tr.conductorNombre, 150, 'TRANSPORTE_REQUERIDO', mensajeTransporte),
-    licencia: opcional('transporte.licencia', tr.licencia, 50),
+    licencia: tipoVehiculo ? TIPOS_VEHICULO[tipoVehiculo] : opcional('transporte.licencia', tr.licencia, 50),
     contacto: opcional('transporte.contacto', tr.contacto, 50),
   }
 
@@ -394,7 +399,7 @@ function xml(d) {
     + '<Emisor>' + n('RIF', d.emisor.rif) + n('Nombre', d.emisor.nombre) + n('Domicilio', d.emisor.domicilio) + '</Emisor>'
     + '<Destinatario>' + n('RIF', d.destinatario.rif) + n('Nombre', d.destinatario.nombre) + n('Direccion', d.direccionDestino) + '</Destinatario>'
     + '<Motivo>' + n('Codigo', d.motivo) + n('Descripcion', d.motivoDescripcion) + '</Motivo>'
-    + '<Transporte>' + n('Placa', tr.placa) + n('Vehiculo', tr.vehiculo) + n('Marca', tr.marca) + n('Modelo', tr.modelo) + n('NumeroTransporte', tr.numeroTransporte) + n('ConductorCedula', tr.conductorCedula) + n('ConductorNombre', tr.conductorNombre) + n('Licencia', tr.licencia) + n('Contacto', tr.contacto) + '</Transporte>'
+    + '<Transporte>' + n('Placa', tr.placa) + n('Vehiculo', tr.vehiculo) + n('TipoVehiculo', tr.tipoVehiculo) + n('Marca', tr.marca) + n('Modelo', tr.modelo) + n('NumeroTransporte', tr.numeroTransporte) + n('ConductorCedula', tr.conductorCedula) + n('ConductorNombre', tr.conductorNombre) + n('Licencia', tr.licencia) + n('Contacto', tr.contacto) + '</Transporte>'
     + ref + '<Detalle>' + lineas + '</Detalle>' + totales
     + '<!-- Demo local: sin la firma XMLDSig del HSM --></DocumentoDespacho>'
 }
@@ -608,7 +613,7 @@ export function sembrar(store, rifMariana, at = new Date()) {
   const emisor = { nombre: 'MARIANA ALEJANDRA SALAS ROJAS', domicilio: 'Los Palos Grandes, Caracas' }
   const transporte = {
     placa: 'AB123CD', vehiculo: 'Camión NPR blanco', marca: 'Chevrolet', modelo: 'NPR', numeroTransporte: 'TR-0045',
-    conductorCedula: 'V-14567890', conductorNombre: 'Pedro Pérez', licencia: '5.ª', contacto: '0414-1234567',
+    tipoVehiculo: 'CAMION', conductorCedula: 'V-14567890', conductorNombre: 'Pedro Pérez', licencia: '5TA', contacto: '0414-1234567',
   }
   const crear = (body, cuando) => {
     const r = emitir(store, rif, { ...body, firmaDispositivo: 'demo' }, null, cuando)

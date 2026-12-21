@@ -160,6 +160,53 @@ enum DispatchReason {
   }
 }
 
+/// El tipo de vehiculo del traslado y el grado de licencia que exige (regla
+/// recibida el 16/12/2026: Ley de Transporte Terrestre, art. 67 y su
+/// Reglamento; cita sin verificar contra la Gaceta, por confirmar con
+/// Tributario). El core valida el tipo y fija la licencia; la app la muestra
+/// al elegir.
+enum VehicleType {
+  /// Moto.
+  motorcycle('MOTO', 'Moto', '2DA'),
+
+  /// Automovil.
+  car('AUTOMOVIL', 'Automóvil', '3RA'),
+
+  /// Camioneta o pick-up, hasta 2.500 kg.
+  pickup('CAMIONETA', 'Camioneta / pick-up (hasta 2.500 kg)', '3RA'),
+
+  /// Van o furgoneta, hasta 2.500 kg.
+  van('VAN', 'Van / furgoneta (hasta 2.500 kg)', '3RA'),
+
+  /// Camion ligero, de 2.500 a 6.000 kg.
+  lightTruck('CAMION_LIGERO', 'Camión ligero (2.500 a 6.000 kg)', '4TA'),
+
+  /// Camion pesado, mas de 6.000 kg.
+  heavyTruck('CAMION', 'Camión pesado (más de 6.000 kg)', '5TA'),
+
+  /// Gandola o tractocamion.
+  semiTrailer('GANDOLA', 'Gandola / tractocamión', '5TA');
+
+  const VehicleType(this.code, this.label, this.license);
+
+  /// El codigo del core.
+  final String code;
+
+  /// Como se lee en la app.
+  final String label;
+
+  /// La licencia que exige: `2DA`, `3RA`, `4TA` o `5TA`.
+  final String license;
+
+  /// El tipo de [code], o `null` si esta version no lo conoce.
+  static VehicleType? fromCode(String? code) {
+    for (final type in values) {
+      if (type.code == code) return type;
+    }
+    return null;
+  }
+}
+
 /// Cuanto se entrego de una factura (`estado` de la seccion de despachos).
 enum DeliveryStatus {
   /// Ninguna orden ni guia todavia.
@@ -237,6 +284,7 @@ class DispatchTransport {
     required this.driverId,
     required this.driverName,
     this.vehicle,
+    this.vehicleType,
     this.vehicleBrand,
     this.vehicleModel,
     this.transportNumber,
@@ -249,6 +297,9 @@ class DispatchTransport {
 
   /// Descripcion del vehiculo, opcional.
   final String? vehicle;
+
+  /// Tipo de vehiculo: de el sale la licencia que se exige (21/12).
+  final VehicleType? vehicleType;
 
   /// Marca del vehiculo, opcional (18/12).
   final String? vehicleBrand;
@@ -277,6 +328,7 @@ class DispatchTransport {
       other is DispatchTransport &&
           other.plate == plate &&
           other.vehicle == vehicle &&
+          other.vehicleType == vehicleType &&
           other.vehicleBrand == vehicleBrand &&
           other.vehicleModel == vehicleModel &&
           other.transportNumber == transportNumber &&
@@ -289,6 +341,7 @@ class DispatchTransport {
   int get hashCode => Object.hash(
     plate,
     vehicle,
+    vehicleType,
     vehicleBrand,
     vehicleModel,
     transportNumber,

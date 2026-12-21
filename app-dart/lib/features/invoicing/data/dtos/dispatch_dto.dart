@@ -171,12 +171,15 @@ abstract final class DispatchDto {
       'transporte': {
         'placa': transport.plate,
         'vehiculo': ?transport.vehicle,
+        'tipoVehiculo': ?transport.vehicleType?.code,
         'marca': ?transport.vehicleBrand,
         'modelo': ?transport.vehicleModel,
         'numeroTransporte': ?transport.transportNumber,
         'conductorCedula': transport.driverId,
         'conductorNombre': transport.driverName,
-        'licencia': ?transport.driverLicense,
+        // La licencia sale del tipo de vehiculo; el core la vuelve a fijar.
+        'licencia':
+            ?(transport.vehicleType?.license ?? transport.driverLicense),
         'contacto': ?transport.driverContact,
       },
       'lineas': [
@@ -226,6 +229,7 @@ abstract final class DispatchDto {
       DispatchTransport(
         plate: _string(json['placa']) ?? '',
         vehicle: _string(json['vehiculo']),
+        vehicleType: VehicleType.fromCode(_string(json['tipoVehiculo'])),
         vehicleBrand: _string(json['marca']),
         vehicleModel: _string(json['modelo']),
         transportNumber: _string(json['numeroTransporte']),

@@ -417,6 +417,37 @@ void main() {
       ]);
     });
 
+    test(
+      'el tipo de vehículo va en la primera línea y la licencia sale de él',
+      () {
+        final lines = dispatchTransportLines(
+          const DispatchTransport(
+            plate: 'AB123CD',
+            vehicle: 'Camión NPR blanco',
+            vehicleType: VehicleType.lightTruck,
+            driverId: 'V12345678',
+            driverName: 'Pedro Pérez',
+          ),
+        );
+
+        expect(lines.vehicle, [
+          [
+            ('Tipo de vehículo', 'Camión ligero (2.500 a 6.000 kg)'),
+            ('Vehículo', 'Camión NPR blanco'),
+          ],
+          [('Placa', 'AB123CD')],
+        ]);
+        expect(lines.driver, [
+          [('Nombre', 'Pedro Pérez')],
+          [
+            ('Identificación', 'V12345678'),
+            ('Tipo de licencia', '4TA · 4.º grado'),
+          ],
+        ]);
+        expect(dispatchLicenseText('5.ª'), '5.ª');
+      },
+    );
+
     test('un despacho de antes (placa y conductor) no deja líneas vacías', () {
       const old = DispatchTransport(
         plate: 'AB123CD',

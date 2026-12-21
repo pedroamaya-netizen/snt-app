@@ -2139,6 +2139,20 @@ del core §3.11 (`docs/GUIA_INTEGRACION_MOVIL.md`) y guía del front §14.
   marca y modelo / placa y nº de transporte; *Conductor*: nombre / identificación y tipo de licencia /
   nro. de contacto (`dispatchTransportLines`). Un dato que no se dio no sale, y una línea sin datos
   tampoco.
+- **Tipo de vehículo y licencia (21-dic-2026).** El formulario pide el **tipo de vehículo**
+  (obligatorio): moto, automóvil, camioneta, van, camión ligero, camión pesado o gandola
+  (`VehicleType`). Al elegirlo, un aviso dice la licencia que exige (`2DA`, `3RA`, `4TA` o `5TA`);
+  el campo libre «Tipo de licencia» ya no está. `transporte` suma `tipoVehiculo` (código del core,
+  p. ej. `CAMION_LIGERO`) y `licencia` sale de ese tipo. **Por acordar con Guillermo y Teo:** que el
+  core valide el tipo, fije la licencia (la app solo la muestra) y devuelva ambos; la tabla viene de
+  la regla del 16/12 (Ley de Transporte Terrestre, art. 67 y su Reglamento), con la cita sin verificar
+  contra la Gaceta. Un tipo que la app no conoce se ignora al leer. En la primera línea del bloque
+  *Vehículo* va «Tipo de vehículo» junto a «Vehículo».
+- **Documento con letra (21-dic-2026).** El RIF o cédula del destinatario y la cédula del conductor
+  usan `DocumentNumberField`, el mismo campo de Facturación: la letra se elige en una hoja (V, E, J,
+  P, G, C, en ese orden) y los dígitos se escriben aparte. El destinatario va como RIF
+  (`clientTaxIdOf`: una cédula V o E se convierte en su RIF de 9 dígitos); la cédula del conductor va
+  tal cual, letra y dígitos (`V12345678`).
 - **Sin huecos en el PDF.** Un despacho sin motivo (los de antes) no muestra «Motivo:» vacío; la
   factura vive en su propia línea y se acortó el espacio entre la firma y las leyendas.
 
