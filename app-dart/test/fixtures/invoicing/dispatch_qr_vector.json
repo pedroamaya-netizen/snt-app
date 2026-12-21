@@ -1,0 +1,112 @@
+{
+  "descripcion": "Vector del contrato del QR de despacho (web -> app SENIAT), v2 del 15-12-2026 (flujo unico: precio y peso). seniat://app/despacho?d=<base64url sin relleno del JSON UTF-8>. Claves en orden v,t,(f),(m),(md),(dr),(dn),d,(ft),p,(vh),cc,cn,(cp),i,(e),k. v = 2. t = OE (ORDEN_ENTREGA) o GD (GUIA_DESPACHO). Una clave va solo si el cuerpo lleva el campo (lo omitido va vacio en la intencion). cp = conPrecios (booleano JSON). i = [[lineaFactura o null, cantidad, unidad, descripcion o null, precioUnitario o null, pesoUnitarioKg o null, pesoTotalKg o null]], los numeros como texto sin ceros sobrantes ni exponente. e = [nombre, domicilio] del emisor, solo sin factura; no entra en la intencion. k = Idempotency-Key (en minusculas). La app arma 'cuerpo' desde el JSON (los numeros como numero con ese texto), firma 'intencion' (IntencionDespacho v2, guia movil 3.11 del core) y hace POST /api/v1/me/despachos con firmaDispositivo e Idempotency-Key = k. Tope del enlace: 1370 caracteres (QR version 30, correccion M, modo byte), el mismo de las notas. El mismo contrato lo prueba app-contribuyente-mobile: no cambiarlo sin avisar.",
+  "topeCaracteres": 1370,
+  "casos": [
+    {
+      "nombre": "orden parcial con factura (vector 2 de la guia movil, en v2)",
+      "llave": "abc123",
+      "cuerpo": {
+        "tipo": "ORDEN_ENTREGA",
+        "facturaId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+        "direccionDestino": "Calle 2, Valencia",
+        "transporte": {
+          "placa": "AB123CD",
+          "conductorCedula": "V12345678",
+          "conductorNombre": "PEDRO PÉREZ"
+        },
+        "lineas": [
+          {
+            "lineaFactura": 1,
+            "cantidad": 4,
+            "unidad": "UND"
+          }
+        ]
+      },
+      "json": "{\"v\":2,\"t\":\"OE\",\"f\":\"3fa85f64-5717-4562-b3fc-2c963f66afa6\",\"d\":\"Calle 2, Valencia\",\"p\":\"AB123CD\",\"cc\":\"V12345678\",\"cn\":\"PEDRO PÉREZ\",\"i\":[[1,\"4\",\"UND\",null,null,null,null]],\"k\":\"abc123\"}",
+      "url": "seniat://app/despacho?d=eyJ2IjoyLCJ0IjoiT0UiLCJmIjoiM2ZhODVmNjQtNTcxNy00NTYyLWIzZmMtMmM5NjNmNjZhZmE2IiwiZCI6IkNhbGxlIDIsIFZhbGVuY2lhIiwicCI6IkFCMTIzQ0QiLCJjYyI6IlYxMjM0NTY3OCIsImNuIjoiUEVEUk8gUMOJUkVaIiwiaSI6W1sxLCI0IiwiVU5EIixudWxsLG51bGwsbnVsbCxudWxsXV0sImsiOiJhYmMxMjMifQ",
+      "intencion": "v2\nORDEN_ENTREGA\nfactura=3fa85f64-5717-4562-b3fc-2c963f66afa6\nmotivo=\nmotivoDescripcion=\ndestinatarioRif=\ndestinatarioNombre=\ndestino=Calle 2, Valencia\nfechaTraslado=\nplaca=AB123CD\nvehiculo=\nconductorCedula=V12345678\nconductorNombre=PEDRO PÉREZ\nconPrecios=false\nitem=1|4|3:UND|0:|||\nllave=abc123"
+    },
+    {
+      "nombre": "traslado entre almacenes (orden sin factura, sin precios, con peso)",
+      "llave": "5d0c9a1e-2b3f-4c4d-8e5f-6a7b8c9d0e1f",
+      "cuerpo": {
+        "tipo": "ORDEN_ENTREGA",
+        "emisor": {
+          "nombre": "MANUFACTURAS ARAGUA C.A.",
+          "domicilio": "Av. Bolívar, Edif. Centro, Maracay"
+        },
+        "direccionDestino": "Almacén 2, Zona Industrial La Hamaca, Maracay",
+        "motivo": "TRASLADO_ALMACENES",
+        "fechaTraslado": "2026-12-15",
+        "transporte": {
+          "placa": "XY987ZT",
+          "vehiculo": "Camioneta Hilux",
+          "conductorCedula": "V20111222",
+          "conductorNombre": "JOSÉ RAMÍREZ"
+        },
+        "conPrecios": false,
+        "lineas": [
+          {
+            "cantidad": 12,
+            "unidad": "CAJA",
+            "descripcion": "Resmas de papel carta",
+            "pesoTotalKg": 240.5
+          },
+          {
+            "cantidad": 0.75,
+            "unidad": "TON",
+            "descripcion": "Cartón corrugado",
+            "pesoUnitarioKg": 1000
+          }
+        ]
+      },
+      "json": "{\"v\":2,\"t\":\"OE\",\"m\":\"TRASLADO_ALMACENES\",\"d\":\"Almacén 2, Zona Industrial La Hamaca, Maracay\",\"ft\":\"2026-12-15\",\"p\":\"XY987ZT\",\"vh\":\"Camioneta Hilux\",\"cc\":\"V20111222\",\"cn\":\"JOSÉ RAMÍREZ\",\"cp\":false,\"i\":[[null,\"12\",\"CAJA\",\"Resmas de papel carta\",null,null,\"240.5\"],[null,\"0.75\",\"TON\",\"Cartón corrugado\",null,\"1000\",null]],\"e\":[\"MANUFACTURAS ARAGUA C.A.\",\"Av. Bolívar, Edif. Centro, Maracay\"],\"k\":\"5d0c9a1e-2b3f-4c4d-8e5f-6a7b8c9d0e1f\"}",
+      "url": "seniat://app/despacho?d=eyJ2IjoyLCJ0IjoiT0UiLCJtIjoiVFJBU0xBRE9fQUxNQUNFTkVTIiwiZCI6IkFsbWFjw6luIDIsIFpvbmEgSW5kdXN0cmlhbCBMYSBIYW1hY2EsIE1hcmFjYXkiLCJmdCI6IjIwMjYtMTItMTUiLCJwIjoiWFk5ODdaVCIsInZoIjoiQ2FtaW9uZXRhIEhpbHV4IiwiY2MiOiJWMjAxMTEyMjIiLCJjbiI6IkpPU8OJIFJBTcONUkVaIiwiY3AiOmZhbHNlLCJpIjpbW251bGwsIjEyIiwiQ0FKQSIsIlJlc21hcyBkZSBwYXBlbCBjYXJ0YSIsbnVsbCxudWxsLCIyNDAuNSJdLFtudWxsLCIwLjc1IiwiVE9OIiwiQ2FydMOzbiBjb3JydWdhZG8iLG51bGwsIjEwMDAiLG51bGxdXSwiZSI6WyJNQU5VRkFDVFVSQVMgQVJBR1VBIEMuQS4iLCJBdi4gQm9sw612YXIsIEVkaWYuIENlbnRybywgTWFyYWNheSJdLCJrIjoiNWQwYzlhMWUtMmIzZi00YzRkLThlNWYtNmE3YjhjOWQwZTFmIn0",
+      "intencion": "v2\nORDEN_ENTREGA\nfactura=\nmotivo=TRASLADO_ALMACENES\nmotivoDescripcion=\ndestinatarioRif=\ndestinatarioNombre=\ndestino=Almacén 2, Zona Industrial La Hamaca, Maracay\nfechaTraslado=2026-12-15\nplaca=XY987ZT\nvehiculo=Camioneta Hilux\nconductorCedula=V20111222\nconductorNombre=JOSÉ RAMÍREZ\nconPrecios=false\nitem=|12|4:CAJA|21:Resmas de papel carta|||240.5\nitem=|0.75|3:TON|16:Cartón corrugado||1000|\nllave=5d0c9a1e-2b3f-4c4d-8e5f-6a7b8c9d0e1f"
+    },
+    {
+      "nombre": "guia de venta con precios, peso y | en la descripcion (vector v2 de la guia movil)",
+      "llave": "abc123",
+      "cuerpo": {
+        "tipo": "GUIA_DESPACHO",
+        "emisor": {
+          "nombre": "MANUFACTURAS ARAGUA C.A.",
+          "domicilio": "Av. Bolívar, Edif. Centro, Maracay"
+        },
+        "destinatario": {
+          "rif": "J412345678",
+          "nombre": "MANUFACTURAS ARAGUA C.A."
+        },
+        "direccionDestino": "Zona Industrial San Vicente, galpón 3, Maracay",
+        "motivo": "VENTA",
+        "fechaTraslado": "2026-12-11",
+        "transporte": {
+          "placa": "AB123CD",
+          "vehiculo": "Camión NPR blanco",
+          "conductorCedula": "V12345678",
+          "conductorNombre": "PEDRO PÉREZ"
+        },
+        "conPrecios": true,
+        "lineas": [
+          {
+            "cantidad": 10,
+            "unidad": "UND",
+            "descripcion": "Silla plástica | blanca",
+            "precioUnitario": 25.5,
+            "pesoUnitarioKg": 1.2
+          },
+          {
+            "cantidad": 2.5,
+            "unidad": "CAJA",
+            "descripcion": "Tornillos",
+            "precioUnitario": 100,
+            "pesoTotalKg": 12
+          }
+        ]
+      },
+      "json": "{\"v\":2,\"t\":\"GD\",\"m\":\"VENTA\",\"dr\":\"J412345678\",\"dn\":\"MANUFACTURAS ARAGUA C.A.\",\"d\":\"Zona Industrial San Vicente, galpón 3, Maracay\",\"ft\":\"2026-12-11\",\"p\":\"AB123CD\",\"vh\":\"Camión NPR blanco\",\"cc\":\"V12345678\",\"cn\":\"PEDRO PÉREZ\",\"cp\":true,\"i\":[[null,\"10\",\"UND\",\"Silla plástica | blanca\",\"25.5\",\"1.2\",null],[null,\"2.5\",\"CAJA\",\"Tornillos\",\"100\",null,\"12\"]],\"e\":[\"MANUFACTURAS ARAGUA C.A.\",\"Av. Bolívar, Edif. Centro, Maracay\"],\"k\":\"abc123\"}",
+      "url": "seniat://app/despacho?d=eyJ2IjoyLCJ0IjoiR0QiLCJtIjoiVkVOVEEiLCJkciI6Iko0MTIzNDU2NzgiLCJkbiI6Ik1BTlVGQUNUVVJBUyBBUkFHVUEgQy5BLiIsImQiOiJab25hIEluZHVzdHJpYWwgU2FuIFZpY2VudGUsIGdhbHDDs24gMywgTWFyYWNheSIsImZ0IjoiMjAyNi0xMi0xMSIsInAiOiJBQjEyM0NEIiwidmgiOiJDYW1pw7NuIE5QUiBibGFuY28iLCJjYyI6IlYxMjM0NTY3OCIsImNuIjoiUEVEUk8gUMOJUkVaIiwiY3AiOnRydWUsImkiOltbbnVsbCwiMTAiLCJVTkQiLCJTaWxsYSBwbMOhc3RpY2EgfCBibGFuY2EiLCIyNS41IiwiMS4yIixudWxsXSxbbnVsbCwiMi41IiwiQ0FKQSIsIlRvcm5pbGxvcyIsIjEwMCIsbnVsbCwiMTIiXV0sImUiOlsiTUFOVUZBQ1RVUkFTIEFSQUdVQSBDLkEuIiwiQXYuIEJvbMOtdmFyLCBFZGlmLiBDZW50cm8sIE1hcmFjYXkiXSwiayI6ImFiYzEyMyJ9",
+      "intencion": "v2\nGUIA_DESPACHO\nfactura=\nmotivo=VENTA\nmotivoDescripcion=\ndestinatarioRif=J412345678\ndestinatarioNombre=MANUFACTURAS ARAGUA C.A.\ndestino=Zona Industrial San Vicente, galpón 3, Maracay\nfechaTraslado=2026-12-11\nplaca=AB123CD\nvehiculo=Camión NPR blanco\nconductorCedula=V12345678\nconductorNombre=PEDRO PÉREZ\nconPrecios=true\nitem=|10|3:UND|23:Silla plástica | blanca|25.5|1.2|\nitem=|2.5|4:CAJA|9:Tornillos|100||12\nllave=abc123"
+    }
+  ]
+}

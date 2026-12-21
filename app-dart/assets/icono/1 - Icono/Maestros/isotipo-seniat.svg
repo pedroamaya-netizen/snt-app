@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="556" height="329" viewBox="0 9.15 55.6 32.91" fill="none"><title>SENIAT, isotipo</title><path d="M35.9848 23.2672C46.2352 24.7575 29.6237 42.0622 29.6237 42.0622H17.7993H42.7801C42.7801 42.0622 59.3916 24.7575 49.1413 23.2657C36.6764 21.4513 55.2605 9.29819 55.597 9.14777L42.4374 9.15087C42.0094 9.36332 23.5541 21.4575 35.9864 23.2672H35.9848Z" fill="url(#paint0_linear_0_4)"/><path d="M42.4345 9.15087C42.4345 9.15087 42.4376 9.14932 42.4391 9.14777L28.0886 9.15242C27.6311 9.38813 10.6707 20.5131 20.3023 23.0005C20.7024 23.1044 21.1444 23.1943 21.6406 23.2657C23.4317 23.5262 24.4009 24.2706 24.784 25.3204C26.5906 30.2766 15.2795 42.0606 15.2795 42.0606H15.2826H15.2671H17.7979H29.6223C29.6223 42.0606 46.2353 24.7559 35.9834 23.2657C23.5496 21.456 42.0065 9.36177 42.4345 9.14932V9.15087Z" fill="url(#paint1_linear_0_4)"/><path d="M28.0885 9.15245C28.0885 9.15245 28.0947 9.14935 28.0963 9.1478H28.028L13.3922 9.15245C13.3922 9.15245 -5.55784 25.3096 6.53636 25.3096C16.6472 25.3096 0 42.0622 0 42.0622H11.4941H15.281C15.281 42.0622 31.8925 24.7575 21.6421 23.2673C9.22689 21.4606 27.614 9.39747 28.0901 9.15245H28.0885Z" fill="url(#paint2_linear_0_4)"/><defs>
+<linearGradient id="paint0_linear_0_4" x1="17.7398" y1="26.1573" x2="55.5867" y2="26.1573" gradientUnits="userSpaceOnUse">
+<stop stop-color="#B51627"/>
+<stop offset="1" stop-color="#C4162B"/>
+</linearGradient>
+<linearGradient id="paint1_linear_0_4" x1="8.31203" y1="25.6057" x2="42.4453" y2="25.6057" gradientUnits="userSpaceOnUse">
+<stop stop-color="#242961"/>
+<stop offset="0.35" stop-color="#242A63"/>
+<stop offset="0.54" stop-color="#272E6B"/>
+<stop offset="0.59" stop-color="#29306F"/>
+<stop offset="0.81" stop-color="#272E6B"/>
+<stop offset="0.99" stop-color="#242961"/>
+<stop offset="1" stop-color="#242961"/>
+</linearGradient>
+<linearGradient id="paint2_linear_0_4" x1="14.0466" y1="9.02994" x2="14.0466" y2="41.8249" gradientUnits="userSpaceOnUse">
+<stop stop-color="#FEC700"/>
+<stop offset="0.37" stop-color="#FEC700"/>
+<stop offset="0.4" stop-color="#FCC200"/>
+<stop offset="0.54" stop-color="#F8AD00"/>
+<stop offset="0.8" stop-color="#FCBF00"/>
+<stop offset="1" stop-color="#FEC700"/>
+</linearGradient>
+</defs></svg>

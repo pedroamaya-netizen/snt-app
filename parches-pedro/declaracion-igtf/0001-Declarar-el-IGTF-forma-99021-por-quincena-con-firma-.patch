@@ -1,0 +1,1379 @@
+From e3ee07a249857eed758ca34d4c234c98a096dc2c Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 12:37:04 -0400
+Subject: [PATCH] Declarar el IGTF (forma 99021) por quincena, con firma, desde
+ Libros
+
+Tarjeta en Ventas: renglones, impuesto a pagar, presentar u originaria/complementaria
+con la hoja de firma. El core calcula; contrato propuesto: GET/POST
+/api/invoicing/declarations/igtf, por acordar. Con 404 o sin percepcion se oculta.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  24 +
+ .../invoicing/data/declarations_api.dart      |  60 +++
+ .../data/dtos/vat_declaration_dto.dart        |  33 ++
+ .../domain/declarations_repository.dart       |  24 +
+ .../domain/entities/igtf_declaration.dart     |  89 ++++
+ .../domain/vat_declaration_logic.dart         |  49 ++
+ .../presentation/declarations_notifier.dart   | 124 +++++
+ .../presentation/declarations_notifier.g.dart | 130 ++++++
+ .../screens/invoicing_books_screen.dart       |   4 +
+ .../widgets/igtf_declaration_card.dart        | 193 ++++++++
+ .../invoicing/declarations_test_support.dart  |  32 ++
+ .../invoicing/igtf_declaration_test.dart      | 433 ++++++++++++++++++
+ 12 files changed, 1195 insertions(+)
+ create mode 100644 lib/features/invoicing/domain/entities/igtf_declaration.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/igtf_declaration_card.dart
+ create mode 100644 test/features/invoicing/igtf_declaration_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index e07c04d..afc09eb 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2382,3 +2382,27 @@ declaración aparte: va en la planilla 99030 (casillas 54, 66 y 55) y en el libr
+ - Archivos: `domain/entities/withholding_declaration.dart`, ampliaciones en `declarations_repository.dart`,
+   `declarations_api.dart`, `vat_declaration_dto.dart`, `vat_declaration_logic.dart` y `declarations_notifier.dart`,
+   más `presentation/widgets/form35_declaration_card.dart`. Pruebas: `withholding_declaration_test.dart`.
++
++## Declarar el IGTF, forma 99021 (C4, 19/12/2026)
++
++En Libros → **Ventas**, `IgtfDeclarationCard` muestra la planilla del IGTF de la **quincena** elegida (como la web): los
++conceptos con su alícuota, número de operaciones y base imponible, y el **impuesto a pagar**. «Presentar la
++declaración» abre la hoja de firma compartida; presentada, muestra estado, planilla y fecha, y ofrece «Presentar una
++complementaria» si el core lo permite. **La app no calcula nada**: los renglones salen de las facturas emitidas con
++pago en divisas y la tasa de cada moneda, y si la quincena se puede presentar o complementar lo dice el core. Se oculta
++si la cuenta no percibe IGTF (`NO_PERCIBE_IGTF`) o si el core no publica el servicio (404).
++
++- **Lo que se firma** (`igtfDeclarationSigningIntent`): `DECLARACION_IGTF`, `forma=99021`, `periodo`, `quincena`,
++  `operaciones`, `impuesto` (céntimos), `complementaria` y la `llave`. Si se emitió otra factura mientras se revisaba,
++  el core rechaza con `MONTO_DESACTUALIZADO`.
++- **⚠ Contrato propuesto, por acordar con Guillermo y Teo** (`DeclarationPaths.igtf`):
++  - `GET /api/invoicing/declarations/igtf?periodo=AAAAMM&quincena=1|2` → `{ periodo, quincena, items: [{ descripcion,
++    alicuota, cantidadOperaciones, baseImponible }], impuesto, declaracion?, puedePresentar, puedeComplementar,
++    motivo? }`.
++  - `POST` mismo path con `Idempotency-Key`: `{ periodo, quincena, cantidadOperaciones, impuesto (Bs.),
++    complementaria, pin | firmaDispositivo }` → la declaración presentada (misma forma que la del IVA). Códigos que
++    la app explica: `QUINCENA_NO_TERMINADA`, `SIN_OPERACIONES`, `MONTO_DESACTUALIZADO`, `DECLARACION_YA_PRESENTADA`.
++  - **Pendiente de la nota técnica §8.4:** base y tasa por moneda (si solo el dólar paga 3 % o también el euro y otras
++    divisas); mientras no se acuerde, la planilla trae lo que el core ya calculó.
++- Archivos: `domain/entities/igtf_declaration.dart`, ampliaciones en los archivos de declaraciones de C2/C3 y
++  `presentation/widgets/igtf_declaration_card.dart`. Pruebas: `igtf_declaration_test.dart`.
+diff --git a/lib/features/invoicing/data/declarations_api.dart b/lib/features/invoicing/data/declarations_api.dart
+index 7465679..7ce306c 100644
+--- a/lib/features/invoicing/data/declarations_api.dart
++++ b/lib/features/invoicing/data/declarations_api.dart
+@@ -4,6 +4,7 @@ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
+ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -130,6 +131,61 @@ class DeclarationsApi implements DeclarationsRepository {
+     );
+   }
+ 
++  @override
++  Future<Result<IgtfDeclarationState?>> igtf(
++    String period,
++    Fortnight fortnight,
++  ) async {
++    if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
++    final result = await _send<Map<String, dynamic>, IgtfDeclarationState?>(
++      () => _dio.get<Map<String, dynamic>>(
++        DeclarationPaths.igtf,
++        queryParameters: {'periodo': period, 'quincena': fortnight.value},
++      ),
++      (body) => VatDeclarationDto.igtf(body, period, fortnight),
++    );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentIgtf({
++    required String period,
++    required Fortnight fortnight,
++    required int operations,
++    required int taxCents,
++    required bool supplement,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) {
++    if (!_validPeriod.hasMatch(period)) {
++      return Future.value(const Error(_invalidPeriod));
++    }
++    return _send<Map<String, dynamic>, VatDeclaration>(
++      () => _dio.post<Map<String, dynamic>>(
++        DeclarationPaths.igtf,
++        data: {
++          'periodo': period,
++          'quincena': fortnight.value,
++          'cantidadOperaciones': operations,
++          'impuesto': taxCents / 100,
++          'complementaria': supplement,
++          ...switch (authorization) {
++            KeyAuthorization(:final key) => {'pin': key},
++            DeviceAuthorization(:final signature) => {
++              'firmaDispositivo': signature,
++            },
++          },
++        },
++        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
++      ),
++      VatDeclarationDto.declarationOf,
++      failureOf: facturadorSigningFailure,
++    );
++  }
++
+   Future<Result<T>> _send<B, T>(
+     Future<Response<B>> Function() request,
+     T Function(B body) parse, {
+@@ -161,4 +217,8 @@ abstract final class DeclarationPaths {
+   /// `GET ?periodo=&quincena=` (estado) y `POST` (presentar la forma 35) →
+   /// `/api/v1/me/declaraciones/retenciones`. Solo agentes.
+   static const withholdings = '/api/invoicing/declarations/withholdings';
++
++  /// `GET ?periodo=&quincena=` (planilla) y `POST` (presentar la forma
++  /// 99021) → `/api/v1/me/declaraciones/igtf`. Solo quien percibe IGTF.
++  static const igtf = '/api/invoicing/declarations/igtf';
+ }
+diff --git a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+index a26ae00..0319408 100644
+--- a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
++++ b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -45,6 +46,38 @@ abstract final class VatDeclarationDto {
+     );
+   }
+ 
++  /// `GET` de la forma 99021: `{ periodo, quincena, items: [{ descripcion,
++  /// alicuota, cantidadOperaciones, baseImponible }], impuesto, declaracion?,
++  /// puedePresentar, puedeComplementar, motivo? }`.
++  static IgtfDeclarationState igtf(
++    Map<String, dynamic> json,
++    String period,
++    Fortnight fortnight,
++  ) {
++    final declaration = json['declaracion'];
++    return IgtfDeclarationState(
++      period: period,
++      fortnight: fortnight,
++      items: [
++        for (final item in (json['items'] as List<dynamic>?) ?? const [])
++          IgtfItem(
++            description:
++                (item as Map<String, dynamic>)['descripcion']! as String,
++            rate: item['alicuota']! as num,
++            operations: (item['cantidadOperaciones']! as num).toInt(),
++            baseCents: centsOf(item['baseImponible']),
++          ),
++      ],
++      taxCents: json['impuesto'] == null ? 0 : centsOf(json['impuesto']),
++      declaration: declaration is Map<String, dynamic>
++          ? declarationOf(declaration)
++          : null,
++      canPresent: json['puedePresentar'] == true,
++      canSupplement: json['puedeComplementar'] == true,
++      reason: json['motivo'] as String?,
++    );
++  }
++
+   /// Una declaracion: `{ id, periodo, estado, montoAPagar, fechaPresentacion,
+   /// numeroPlanilla?, sustitutiva? }`. Un estado desconocido es un
+   /// `FormatException`: sin el no se sabe si falta pagar.
+diff --git a/lib/features/invoicing/domain/declarations_repository.dart b/lib/features/invoicing/domain/declarations_repository.dart
+index 5158194..d0776ee 100644
+--- a/lib/features/invoicing/domain/declarations_repository.dart
++++ b/lib/features/invoicing/domain/declarations_repository.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -49,4 +50,27 @@ abstract interface class DeclarationsRepository {
+     required ConversionAuthorization authorization,
+     required String idempotencyKey,
+   });
++
++  /// Lo que el core dice de la forma 99021 (IGTF) de la [fortnight] del mes
++  /// [period]: renglones, impuesto y estado. Si la cuenta no percibe IGTF,
++  /// `Error` con codigo `NO_PERCIBE_IGTF`. `null` si el core todavia no
++  /// publica este servicio.
++  Future<Result<IgtfDeclarationState?>> igtf(
++    String period,
++    Fortnight fortnight,
++  );
++
++  /// Presenta la forma 99021 de la [fortnight] de [period] con las
++  /// [operations] operaciones y el impuesto [taxCents] que se vieron y
++  /// firmaron. Con [supplement] es una complementaria. Lo demas, como en
++  /// [presentVat].
++  Future<Result<VatDeclaration>> presentIgtf({
++    required String period,
++    required Fortnight fortnight,
++    required int operations,
++    required int taxCents,
++    required bool supplement,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  });
+ }
+diff --git a/lib/features/invoicing/domain/entities/igtf_declaration.dart b/lib/features/invoicing/domain/entities/igtf_declaration.dart
+new file mode 100644
+index 0000000..1162156
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/igtf_declaration.dart
+@@ -0,0 +1,89 @@
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++
++/// Un renglon de la forma 99021 (IGTF): un concepto con su alicuota, las
++/// operaciones que entran y su base imponible.
++class IgtfItem {
++  /// Crea el renglon.
++  const IgtfItem({
++    required this.description,
++    required this.rate,
++    required this.operations,
++    required this.baseCents,
++  });
++
++  /// El concepto, tal cual lo da el core.
++  final String description;
++
++  /// La alicuota, en porcentaje (`3` es el 3 %).
++  final num rate;
++
++  /// Cuantas operaciones (facturas) entran.
++  final int operations;
++
++  /// La base imponible, en centimos de bolivar.
++  final int baseCents;
++}
++
++/// Lo que el core dice de la forma 99021 (IGTF) de una quincena: los
++/// renglones, el impuesto y si ya se presento. La app no calcula nada: el
++/// core lo arma con las facturas emitidas y la tasa de cada moneda.
++///
++/// La declaracion presentada tiene la misma forma que la del IVA
++/// ([VatDeclaration]); aqui [VatDeclaration.isSubstitute] es una
++/// complementaria.
++class IgtfDeclarationState {
++  /// Crea el estado.
++  const IgtfDeclarationState({
++    required this.period,
++    required this.fortnight,
++    this.items = const [],
++    this.taxCents = 0,
++    this.declaration,
++    this.canPresent = false,
++    this.canSupplement = false,
++    this.reason,
++    this.justPresented = false,
++  });
++
++  /// El mes, `AAAAMM`.
++  final String period;
++
++  /// La quincena.
++  final Fortnight fortnight;
++
++  /// Los renglones de la forma.
++  final List<IgtfItem> items;
++
++  /// El impuesto a pagar (la suma de los renglones), en centimos.
++  final int taxCents;
++
++  /// La declaracion vigente de la quincena, o `null` si no se ha presentado.
++  final VatDeclaration? declaration;
++
++  /// Si el core deja presentarla ahora.
++  final bool canPresent;
++
++  /// Si el core deja presentar una complementaria.
++  final bool canSupplement;
++
++  /// Por que no se puede presentar (texto del core), si no se puede.
++  final String? reason;
++
++  /// Si se acaba de presentar en esta pantalla.
++  final bool justPresented;
++
++  /// Las operaciones de todos los renglones.
++  int get operations => items.fold(0, (sum, item) => sum + item.operations);
++
++  /// Un estado con la [declaration] recien presentada.
++  IgtfDeclarationState presented(VatDeclaration declaration) =>
++      IgtfDeclarationState(
++        period: period,
++        fortnight: fortnight,
++        items: items,
++        taxCents: taxCents,
++        declaration: declaration,
++        justPresented: true,
++      );
++}
+diff --git a/lib/features/invoicing/domain/vat_declaration_logic.dart b/lib/features/invoicing/domain/vat_declaration_logic.dart
+index 8d88452..2106b20 100644
+--- a/lib/features/invoicing/domain/vat_declaration_logic.dart
++++ b/lib/features/invoicing/domain/vat_declaration_logic.dart
+@@ -99,3 +99,52 @@ String withholdingDeclarationFailureMessage(Failure failure) =>
+         'Esta quincena ya tiene una forma 35 presentada.',
+       _ => vatDeclarationFailureMessage(failure),
+     };
++
++/// El texto que firma el telefono al presentar la forma 99021 (IGTF) de una
++/// quincena, tal cual lo arma el core (UTF-8, sin salto final):
++///
++/// ```text
++/// DECLARACION_IGTF
++/// forma=99021
++/// periodo=<AAAAMM>
++/// quincena=<1|2>
++/// operaciones=<cuantas>
++/// impuesto=<a pagar en centimos>
++/// complementaria=<true|false>
++/// llave=<Idempotency-Key>
++/// ```
++///
++/// Lleva las operaciones y el impuesto: lo firmado es lo que se ve, y si se
++/// emitio otra factura mientras se revisaba, el core rechaza.
++String igtfDeclarationSigningIntent({
++  required String period,
++  required Fortnight fortnight,
++  required int operations,
++  required int taxCents,
++  required bool supplement,
++  required String idempotencyKey,
++}) => [
++  'DECLARACION_IGTF',
++  'forma=99021',
++  'periodo=$period',
++  'quincena=${fortnight.value}',
++  'operaciones=$operations',
++  'impuesto=$taxCents',
++  'complementaria=$supplement',
++  'llave=$idempotencyKey',
++].join('\n');
++
++/// El texto para el contribuyente de un fallo al presentar la forma 99021.
++/// Los codigos los decide el core; los que no son del IGTF salen como en
++/// [vatDeclarationFailureMessage].
++String igtfDeclarationFailureMessage(Failure failure) => switch (failure.code) {
++  'QUINCENA_NO_TERMINADA' =>
++    'La quincena todavía no termina: el IGTF se declara cuando cierra.',
++  'SIN_OPERACIONES' => 'No hay operaciones con IGTF en esta quincena.',
++  'MONTO_DESACTUALIZADO' =>
++    'Emitiste o cambiaste facturas mientras revisabas. Vuelve a abrir '
++        'la quincena y revisa el impuesto.',
++  'DECLARACION_YA_PRESENTADA' =>
++    'Esta quincena ya tiene una declaración del IGTF presentada.',
++  _ => vatDeclarationFailureMessage(failure),
++};
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.dart b/lib/features/invoicing/presentation/declarations_notifier.dart
+index 155dfb7..9ae9bc4 100644
+--- a/lib/features/invoicing/presentation/declarations_notifier.dart
++++ b/lib/features/invoicing/presentation/declarations_notifier.dart
+@@ -4,6 +4,7 @@ import 'package:seniat/core/error/failure.dart';
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/data/declarations_api.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -251,3 +252,126 @@ class WithholdingDeclarationNotifier extends _$WithholdingDeclarationNotifier {
+     }
+   }
+ }
++
++/// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++/// las facturas emitidas y, con [present], la presentacion firmada. `null`
++/// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++/// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++@Riverpod(retry: _noAutoRetry)
++class IgtfDeclarationNotifier extends _$IgtfDeclarationNotifier {
++  /// Una llave por solicitud (cifras y tipo): un reintento tras un fallo la
++  /// reusa y otra cifra estrena otra.
++  String? _idempotencyKey;
++  String? _keyScope;
++
++  @override
++  Future<IgtfDeclarationState?> build(
++    String period,
++    Fortnight fortnight,
++  ) async {
++    requireInvoicingAccount(ref);
++    return switch (await ref
++        .watch(declarationsRepositoryProvider)
++        .igtf(period, fortnight)) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(failure),
++    };
++  }
++
++  /// Pide la biometria del sistema antes de firmar.
++  Future<String?> confirmBiometrics() => confirmBiometricsBeforeSigning(
++    ref,
++    reason: 'Confirma que eres tú para firmar la declaración del IGTF',
++  );
++
++  /// Firma y presenta la forma 99021 con las [operations] operaciones y el
++  /// impuesto [taxCents] que se vieron. Con la llave del telefono se firma
++  /// `igtfDeclarationSigningIntent`; si no, autoriza la clave [key], que no
++  /// se guarda.
++  ///
++  /// Al presentarse deja la declaracion en el estado y devuelve
++  /// `SignAccepted`. Si cambiaron las facturas o ya estaba presentada,
++  /// recarga.
++  Future<SignResult> present({
++    required int operations,
++    required int taxCents,
++    required String key,
++    bool supplement = false,
++  }) async {
++    final period = this.period;
++    final fortnight = this.fortnight;
++    final scope = '$operations|$taxCents|$supplement';
++    if (_keyScope != scope) _idempotencyKey = null;
++    _keyScope = scope;
++    final usedKey = _idempotencyKey ??= newIdempotencyKey();
++    final ConversionAuthorization authorization;
++    switch (await conversionAuthorization(
++      ref,
++      key: key,
++      fingerprint: igtfDeclarationSigningIntent(
++        period: period,
++        fortnight: fortnight,
++        operations: operations,
++        taxCents: taxCents,
++        supplement: supplement,
++        idempotencyKey: usedKey,
++      ),
++      reconfirmReason:
++          'Confirma que eres tú para firmar la declaración del IGTF',
++      prompt: const SigningKeyPrompt(
++        title: 'Firmar la declaración del IGTF',
++        subtitle: 'Confirma que eres tú con tu huella o tu rostro',
++      ),
++    )) {
++      case Success(:final value):
++        authorization = value;
++      case Error(:final failure):
++        return SignFailed(failure.message);
++    }
++    final result = await ref
++        .read(declarationsRepositoryProvider)
++        .presentIgtf(
++          period: period,
++          fortnight: fortnight,
++          operations: operations,
++          taxCents: taxCents,
++          supplement: supplement,
++          authorization: authorization,
++          idempotencyKey: usedKey,
++        );
++    switch (result) {
++      case Success(:final value):
++        _idempotencyKey = null;
++        _keyScope = null;
++        final current = state.value;
++        state = AsyncData(
++          (current ??
++                  IgtfDeclarationState(
++                    period: period,
++                    fortnight: fortnight,
++                    taxCents: taxCents,
++                  ))
++              .presented(value),
++        );
++        return const SignAccepted();
++      case Error(:final failure):
++        onSigningFailure(ref, failure);
++        if (failure.code == 'DECLARACION_YA_PRESENTADA' ||
++            failure.code == 'MONTO_DESACTUALIZADO') {
++          ref.invalidateSelf();
++        }
++        final detail = signingErrorDetail(failure.cause);
++        return switch (failure.code) {
++          'PIN_INVALIDO' => SignWrongKey(
++            message: failure.message,
++            attemptsLeft: detail?.attemptsLeft,
++          ),
++          'PIN_BLOQUEADO' => SignLocked(
++            message: failure.message,
++            until: detail?.lockedUntil,
++          ),
++          _ => SignFailed(igtfDeclarationFailureMessage(failure)),
++        };
++    }
++  }
++}
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.g.dart b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+index 630231e..9174959 100644
+--- a/lib/features/invoicing/presentation/declarations_notifier.g.dart
++++ b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+@@ -321,3 +321,133 @@ abstract class _$WithholdingDeclarationNotifier
+     element.handleCreate(ref, () => build(_$args.$1, _$args.$2));
+   }
+ }
++
++/// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++/// las facturas emitidas y, con [present], la presentacion firmada. `null`
++/// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++/// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++
++@ProviderFor(IgtfDeclarationNotifier)
++final igtfDeclarationProvider = IgtfDeclarationNotifierFamily._();
++
++/// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++/// las facturas emitidas y, con [present], la presentacion firmada. `null`
++/// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++/// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++final class IgtfDeclarationNotifierProvider
++    extends
++        $AsyncNotifierProvider<IgtfDeclarationNotifier, IgtfDeclarationState?> {
++  /// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++  /// las facturas emitidas y, con [present], la presentacion firmada. `null`
++  /// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++  /// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++  IgtfDeclarationNotifierProvider._({
++    required IgtfDeclarationNotifierFamily super.from,
++    required (String, Fortnight) super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'igtfDeclarationProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$igtfDeclarationNotifierHash();
++
++  @override
++  String toString() {
++    return r'igtfDeclarationProvider'
++        ''
++        '$argument';
++  }
++
++  @$internal
++  @override
++  IgtfDeclarationNotifier create() => IgtfDeclarationNotifier();
++
++  @override
++  bool operator ==(Object other) {
++    return other is IgtfDeclarationNotifierProvider &&
++        other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$igtfDeclarationNotifierHash() =>
++    r'f73ae689f938af7965179f001808d785cb8814ec';
++
++/// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++/// las facturas emitidas y, con [present], la presentacion firmada. `null`
++/// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++/// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++
++final class IgtfDeclarationNotifierFamily extends $Family
++    with
++        $ClassFamilyOverride<
++          IgtfDeclarationNotifier,
++          AsyncValue<IgtfDeclarationState?>,
++          IgtfDeclarationState?,
++          FutureOr<IgtfDeclarationState?>,
++          (String, Fortnight)
++        > {
++  IgtfDeclarationNotifierFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'igtfDeclarationProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++  /// las facturas emitidas y, con [present], la presentacion firmada. `null`
++  /// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++  /// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++
++  IgtfDeclarationNotifierProvider call(String period, Fortnight fortnight) =>
++      IgtfDeclarationNotifierProvider._(
++        argument: (period, fortnight),
++        from: this,
++      );
++
++  @override
++  String toString() => r'igtfDeclarationProvider';
++}
++
++/// La forma 99021 (IGTF) de una quincena: la planilla que el core arma con
++/// las facturas emitidas y, con [present], la presentacion firmada. `null`
++/// si el core todavia no publica el servicio; si la cuenta no percibe IGTF,
++/// el `build` falla con `NO_PERCIBE_IGTF` (la tarjeta se oculta).
++
++abstract class _$IgtfDeclarationNotifier
++    extends $AsyncNotifier<IgtfDeclarationState?> {
++  late final _$args = ref.$arg as (String, Fortnight);
++  String get period => _$args.$1;
++  Fortnight get fortnight => _$args.$2;
++
++  FutureOr<IgtfDeclarationState?> build(String period, Fortnight fortnight);
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref =
++        this.ref
++            as $Ref<AsyncValue<IgtfDeclarationState?>, IgtfDeclarationState?>;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<
++                AsyncValue<IgtfDeclarationState?>,
++                IgtfDeclarationState?
++              >,
++              AsyncValue<IgtfDeclarationState?>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, () => build(_$args.$1, _$args.$2));
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+index 3afa766..9e54c88 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+@@ -33,6 +33,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/form35_declaratio
+ import 'package:seniat/features/invoicing/presentation/widgets/form35_txt_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/forma30_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/forma99030_card.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/igtf_declaration_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/show_more_button.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/vat_declaration_card.dart';
+@@ -320,6 +321,9 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+             const SizedBox(height: AppSpacing.sm),
+             Form35DeclarationCard(period: data.period),
+             const SizedBox(height: AppSpacing.sm),
++          ] else ...[
++            IgtfDeclarationCard(period: data.period),
++            const SizedBox(height: AppSpacing.sm),
+           ],
+           if (book == null)
+             InfoBanner.info(
+diff --git a/lib/features/invoicing/presentation/widgets/igtf_declaration_card.dart b/lib/features/invoicing/presentation/widgets/igtf_declaration_card.dart
+new file mode 100644
+index 0000000..8fba719
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/igtf_declaration_card.dart
+@@ -0,0 +1,193 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/async/single_flight.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/core/widgets/segmented_choice.dart';
++import 'package:seniat/features/invoicing/domain/books_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/sign_sheet.dart';
++
++/// «IGTF · forma 99021»: la planilla de la quincena elegida del mes [period]
++/// (conceptos con su alicuota, operaciones y base imponible, y el impuesto a
++/// pagar) y «Presentar la declaración» con la hoja de firma compartida
++/// ([SignSheet]). Presentada, muestra su estado, planilla y fecha.
++///
++/// La app no calcula nada: los renglones salen de las facturas emitidas, y
++/// si la quincena se puede presentar o complementar, y por que no, lo dice
++/// el core. Se oculta si la cuenta no percibe IGTF, si el core todavia no
++/// publica el servicio o si la consulta falla.
++class IgtfDeclarationCard extends ConsumerStatefulWidget {
++  /// Crea la tarjeta.
++  const IgtfDeclarationCard({required this.period, super.key});
++
++  /// El mes del libro que se ve (`AAAAMM`).
++  final String period;
++
++  @override
++  ConsumerState<IgtfDeclarationCard> createState() =>
++      _IgtfDeclarationCardState();
++}
++
++class _IgtfDeclarationCardState extends ConsumerState<IgtfDeclarationCard> {
++  /// Evita abrir dos hojas de firma con un doble toque.
++  final SingleFlight _signing = SingleFlight();
++
++  Fortnight _fortnight = Fortnight.first;
++
++  Future<void> _present(
++    IgtfDeclarationState state, {
++    required bool supplement,
++  }) async {
++    final notifier = ref.read(
++      igtfDeclarationProvider(state.period, state.fortnight).notifier,
++    );
++    final device = await settleHasDeviceCertificate(
++      ref.read(hasDeviceCertificateProvider.future),
++    );
++    if (!mounted) return;
++    await SignSheet.show(
++      context,
++      requiresKey: !device,
++      title: 'Firmar la declaración del IGTF',
++      rows: [
++        ('Declaración', 'IGTF · forma 99021'),
++        ('Mes', periodName(state.period)),
++        ('Quincena', state.fortnight.label),
++        ('Tipo', supplement ? 'Complementaria' : 'Originaria'),
++        ('Operaciones', '${state.operations}'),
++        ('Impuesto a pagar', formatCents(state.taxCents)),
++      ],
++      onBiometrics: notifier.confirmBiometrics,
++      onSign: (key) => notifier.present(
++        operations: state.operations,
++        taxCents: state.taxCents,
++        key: key,
++        supplement: supplement,
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final async = ref.watch(
++      igtfDeclarationProvider(widget.period, _fortnight),
++    );
++    final state = switch (async) {
++      AsyncData(:final value) => value,
++      _ => null,
++    };
++    // Sin servicio, sin percepcion de IGTF o con la consulta caida no hay
++    // nada que ofrecer; la tarjeta solo existe si el core la respondio.
++    if (state == null && !async.isLoading) return const SizedBox.shrink();
++    return AppCard(
++      key: const Key('igtf_card'),
++      showBorder: true,
++      showShadow: false,
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        spacing: AppSpacing.sm,
++        children: [
++          const Text(
++            'IGTF · forma 99021',
++            style: AppTypography.cardTitle,
++          ),
++          const Text(
++            'El IGTF de las operaciones cobradas en divisas, por quincena. '
++            'Sale de tus facturas emitidas.',
++            style: AppTypography.cardDescription,
++          ),
++          SegmentedChoice<Fortnight>(
++            options: const [
++              (Fortnight.first, '1 al 15'),
++              (Fortnight.second, '16 al fin'),
++            ],
++            selected: _fortnight,
++            onSelected: (value) => setState(() => _fortnight = value),
++            keyOf: (value) => 'igtf_choice_${value.value}',
++          ),
++          if (state != null) ..._body(state),
++        ],
++      ),
++    );
++  }
++
++  List<Widget> _body(IgtfDeclarationState state) {
++    final declaration = state.declaration;
++    return [
++      if (state.justPresented)
++        const InfoBanner.success(
++          key: Key('igtf_presented'),
++          title: 'Declaración presentada',
++          message: 'La firmamos con tu certificado y quedó registrada.',
++        ),
++      if (state.items.isNotEmpty)
++        NoteFacts(
++          key: const Key('igtf_items'),
++          [
++            for (final item in state.items)
++              (
++                '${item.description} · ${_rate(item.rate)}',
++                '${item.operations} op. · ${formatCents(item.baseCents)}',
++              ),
++          ],
++        ),
++      NoteFacts(
++        key: const Key('igtf_facts'),
++        [
++          if (declaration != null) ...[
++            ('Estado', declaration.status.label),
++            if (declaration.formNumber case final number?)
++              ('Planilla Nº', number),
++            if (declaration.isSubstitute) ('Tipo', 'Complementaria'),
++            ('Presentada', formatShortDate(declaration.submittedAt)),
++          ],
++          ('Operaciones', '${state.operations}'),
++          ('Impuesto a pagar', formatCents(state.taxCents)),
++        ],
++        strongLast: true,
++      ),
++      if (declaration == null && !state.canPresent)
++        if (state.reason case final reason?)
++          InfoBanner.info(
++            key: const Key('igtf_reason'),
++            title: 'Todavía no se puede presentar',
++            message: reason,
++          ),
++      if (declaration == null && state.canPresent)
++        AppButton.primary(
++          key: const Key('igtf_present'),
++          label: 'Presentar la declaración',
++          icon: LucideIcons.shieldCheck,
++          onPressed: () =>
++              unawaited(_signing.run(() => _present(state, supplement: false))),
++        ),
++      if (declaration != null && state.canSupplement)
++        AppButton.secondary(
++          key: const Key('igtf_supplement'),
++          label: 'Presentar una complementaria',
++          icon: LucideIcons.shieldCheck,
++          onPressed: () =>
++              unawaited(_signing.run(() => _present(state, supplement: true))),
++        ),
++    ];
++  }
++
++  /// `3` es «3 %»; `1.5`, «1,5 %».
++  static String _rate(num rate) {
++    final text = rate % 1 == 0 ? '${rate.toInt()}' : '$rate';
++    return '${text.replaceAll('.', ',')} %';
++  }
++}
+diff --git a/test/features/invoicing/declarations_test_support.dart b/test/features/invoicing/declarations_test_support.dart
+index 89db6f2..bce8a41 100644
+--- a/test/features/invoicing/declarations_test_support.dart
++++ b/test/features/invoicing/declarations_test_support.dart
+@@ -1,5 +1,6 @@
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -14,6 +15,9 @@ class FakeDeclarations implements DeclarationsRepository {
+   /// Lo que responde la consulta de la forma 35.
+   WithholdingDeclarationState? currentWithholdings;
+ 
++  /// Lo que responde la consulta del IGTF.
++  IgtfDeclarationState? currentIgtf;
++
+   /// Respuestas de las presentaciones, una por llamada y en orden.
+   final answers = <Result<VatDeclaration>>[];
+ 
+@@ -42,6 +46,34 @@ class FakeDeclarations implements DeclarationsRepository {
+     return answers.removeAt(0);
+   }
+ 
++  @override
++  Future<Result<IgtfDeclarationState?>> igtf(
++    String period,
++    Fortnight fortnight,
++  ) async => Success(currentIgtf);
++
++  @override
++  Future<Result<VatDeclaration>> presentIgtf({
++    required String period,
++    required Fortnight fortnight,
++    required int operations,
++    required int taxCents,
++    required bool supplement,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'period': period,
++      'fortnight': fortnight,
++      'operations': operations,
++      'taxCents': taxCents,
++      'supplement': supplement,
++      'authorization': authorization,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++
+   @override
+   Future<Result<WithholdingDeclarationState?>> withholdings(
+     String period,
+diff --git a/test/features/invoicing/igtf_declaration_test.dart b/test/features/invoicing/igtf_declaration_test.dart
+new file mode 100644
+index 0000000..36133ec
+--- /dev/null
++++ b/test/features/invoicing/igtf_declaration_test.dart
+@@ -0,0 +1,433 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/features/invoicing/data/declarations_api.dart';
++import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/igtf_declaration_card.dart';
++
++import '../../support/fake_signing_key_service.dart';
++import 'declarations_test_support.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++final _declaration = VatDeclaration(
++  id: 'g-1',
++  period: '202610',
++  status: VatDeclarationStatus.pendingPayment,
++  amountCents: 1155000,
++  submittedAt: DateTime(2026, 11, 2),
++  formNumber: '99021-202610-1-000001',
++);
++
++const _account = InvoicingAccount(taxId: 'V123456789', name: 'MARIANA SALAS');
++
++const _ready = IgtfDeclarationState(
++  period: '202610',
++  fortnight: Fortnight.first,
++  items: [
++    IgtfItem(
++      description: 'Pagos en divisas',
++      rate: 3,
++      operations: 2,
++      baseCents: 38500000,
++    ),
++  ],
++  taxCents: 1155000,
++  canPresent: true,
++);
++
++void main() {
++  group('la intencion que se firma', () {
++    test('lleva forma, mes, quincena, operaciones, impuesto, tipo y llave', () {
++      expect(
++        igtfDeclarationSigningIntent(
++          period: '202610',
++          fortnight: Fortnight.second,
++          operations: 2,
++          taxCents: 1155000,
++          supplement: false,
++          idempotencyKey: 'k-1',
++        ),
++        'DECLARACION_IGTF\nforma=99021\nperiodo=202610\nquincena=2\n'
++        'operaciones=2\nimpuesto=1155000\ncomplementaria=false\nllave=k-1',
++      );
++    });
++
++    test('una complementaria firma otro texto', () {
++      String intent({required bool supplement}) => igtfDeclarationSigningIntent(
++        period: '202610',
++        fortnight: Fortnight.first,
++        operations: 1,
++        taxCents: 1,
++        supplement: supplement,
++        idempotencyKey: 'k',
++      );
++
++      expect(intent(supplement: true), isNot(intent(supplement: false)));
++    });
++  });
++
++  group('los fallos al presentar el IGTF', () {
++    String message(String code) => igtfDeclarationFailureMessage(
++      ValidationFailure(message: 'del core', code: code),
++    );
++
++    test('los del IGTF se explican', () {
++      expect(message('QUINCENA_NO_TERMINADA'), contains('IGTF'));
++      expect(message('SIN_OPERACIONES'), contains('No hay operaciones'));
++      expect(message('MONTO_DESACTUALIZADO'), contains('facturas'));
++      expect(message('DECLARACION_YA_PRESENTADA'), contains('IGTF'));
++    });
++
++    test('los de la firma caen en los del IVA y el resto sale tal cual', () {
++      expect(message('CERTIFICADO_REQUERIDO'), contains('certificado'));
++      expect(message('OTRO'), 'del core');
++    });
++  });
++
++  test('VatDeclarationDto.igtf lee los renglones y el impuesto', () {
++    final state = VatDeclarationDto.igtf(
++      {
++        'periodo': '202610',
++        'quincena': 1,
++        'items': [
++          {
++            'descripcion': 'Pagos en divisas',
++            'alicuota': 3,
++            'cantidadOperaciones': 2,
++            'baseImponible': 385000,
++          },
++        ],
++        'impuesto': 11550,
++        'puedePresentar': true,
++        'puedeComplementar': false,
++      },
++      '202610',
++      Fortnight.first,
++    );
++
++    expect(state.items.single.description, 'Pagos en divisas');
++    expect(state.items.single.baseCents, 38500000);
++    expect(state.operations, 2);
++    expect(state.taxCents, 1155000);
++    expect(state.canPresent, isTrue);
++  });
++
++  group('DeclarationsApi IGTF', () {
++    late _MockDio dio;
++    late DeclarationsApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = DeclarationsApi(dio);
++    });
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: DeclarationPaths.igtf),
++    );
++
++    test('consulta la quincena del mes', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.igtf,
++          queryParameters: {'periodo': '202610', 'quincena': 2},
++        ),
++      ).thenAnswer((_) async => ok({'impuesto': 100, 'puedePresentar': true}));
++
++      final result = await api.igtf('202610', Fortnight.second);
++
++      final state = (result as Success<IgtfDeclarationState?>).value!;
++      expect(state.taxCents, 10000);
++      expect(state.fortnight, Fortnight.second);
++    });
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: DeclarationPaths.igtf);
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.igtf,
++          queryParameters: {'periodo': '202610', 'quincena': 1},
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.igtf('202610', Fortnight.first);
++
++      expect((result as Success<IgtfDeclarationState?>).value, isNull);
++    });
++
++    test('presenta con cifras, clave y llave de idempotencia', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.igtf,
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer(
++        (_) async => ok({
++          'id': 'g-1',
++          'periodo': '202610',
++          'estado': 'PENDIENTE_PAGO',
++          'montoAPagar': 11550,
++          'fechaPresentacion': '2026-11-02T10:00:00-04:00',
++        }),
++      );
++
++      final result = await api.presentIgtf(
++        period: '202610',
++        fortnight: Fortnight.first,
++        operations: 2,
++        taxCents: 1155000,
++        supplement: false,
++        authorization: const ConversionAuthorization.key('Clave-123'),
++        idempotencyKey: 'k-1',
++      );
++
++      expect((result as Success<VatDeclaration>).value.id, 'g-1');
++      final captured = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.igtf,
++          data: captureAny(named: 'data'),
++          options: captureAny(named: 'options'),
++        ),
++      ).captured;
++      expect(captured[0], {
++        'periodo': '202610',
++        'quincena': 1,
++        'cantidadOperaciones': 2,
++        'impuesto': 11550.0,
++        'complementaria': false,
++        'pin': 'Clave-123',
++      });
++      expect(
++        (captured[1] as Options).headers,
++        containsPair('Idempotency-Key', 'k-1'),
++      );
++    });
++  });
++
++  group('IgtfDeclarationNotifier', () {
++    late FakeDeclarations repository;
++    late ProviderContainer container;
++
++    setUp(() {
++      repository = FakeDeclarations()..currentIgtf = _ready;
++      container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      container.listen(
++        igtfDeclarationProvider('202610', Fortnight.first),
++        (_, _) {},
++      );
++    });
++
++    Future<SignResult> present({int operations = 2, int cents = 1155000}) =>
++        container
++            .read(igtfDeclarationProvider('202610', Fortnight.first).notifier)
++            .present(operations: operations, taxCents: cents, key: 'Clave');
++
++    test('presentar deja la declaracion y conserva los renglones', () async {
++      await container.read(
++        igtfDeclarationProvider('202610', Fortnight.first).future,
++      );
++      repository.answers.add(Success(_declaration));
++
++      final result = await present();
++
++      expect(result, isA<SignAccepted>());
++      expect(repository.calls.single['operations'], 2);
++      expect(repository.calls.single['taxCents'], 1155000);
++      expect(repository.calls.single['supplement'], isFalse);
++      final state = container
++          .read(igtfDeclarationProvider('202610', Fortnight.first))
++          .value!;
++      expect(state.declaration!.formNumber, '99021-202610-1-000001');
++      expect(state.items, hasLength(1));
++      expect(state.justPresented, isTrue);
++    });
++
++    test('un reintento reusa la llave; otras cifras estrenan otra', () async {
++      await container.read(
++        igtfDeclarationProvider('202610', Fortnight.first).future,
++      );
++      const wrong = ValidationFailure(message: 'x', code: 'PIN_INVALIDO');
++      repository.answers.addAll([
++        const Error(wrong),
++        const Error(wrong),
++        const Error(wrong),
++      ]);
++
++      await present();
++      await present();
++      await present(operations: 3);
++
++      final used = [for (final c in repository.calls) c['idempotencyKey']];
++      expect(used[0], used[1]);
++      expect(used[2], isNot(used[0]));
++    });
++
++    test(
++      'MONTO_DESACTUALIZADO se explica en palabras del contribuyente',
++      () async {
++        await container.read(
++          igtfDeclarationProvider('202610', Fortnight.first).future,
++        );
++        repository.answers.add(
++          const Error(
++            ValidationFailure(message: 'x', code: 'MONTO_DESACTUALIZADO'),
++          ),
++        );
++
++        final result = await present();
++
++        expect((result as SignFailed).message, contains('facturas'));
++      },
++    );
++  });
++
++  group('IgtfDeclarationCard', () {
++    late FakeDeclarations repository;
++
++    Future<void> pump(WidgetTester tester) async {
++      tester.view.physicalSize = const Size(400, 1800);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.reset);
++      final container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: const Scaffold(
++              body: SingleChildScrollView(
++                child: IgtfDeclarationCard(period: '202610'),
++              ),
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() => repository = FakeDeclarations());
++
++    testWidgets('sin servicio en el core no se dibuja', (tester) async {
++      await pump(tester);
++
++      expect(find.byKey(const Key('igtf_card')), findsNothing);
++    });
++
++    testWidgets('muestra los renglones y firma con esas cifras', (
++      tester,
++    ) async {
++      repository
++        ..currentIgtf = _ready
++        ..answers.add(Success(_declaration));
++      await pump(tester);
++
++      expect(find.byKey(const Key('igtf_items')), findsOneWidget);
++      expect(find.text('Pagos en divisas · 3 %'), findsOneWidget);
++      expect(find.textContaining('2 op.'), findsOneWidget);
++      expect(find.text('Bs. 11.550,00'), findsOneWidget);
++
++      await tester.tap(find.byKey(const Key('igtf_present')));
++      await tester.pumpAndSettle();
++      expect(find.text('Firmar la declaración del IGTF'), findsOneWidget);
++      expect(find.text('IGTF · forma 99021'), findsWidgets);
++      expect(find.text('Originaria'), findsOneWidget);
++
++      await tester.tap(find.byKey(const Key('sign_sheet_start')));
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byKey(const Key('sign_sheet_key')),
++        'Clave-123',
++      );
++      await tester.pump();
++      await tester.tap(find.byKey(const Key('sign_sheet_confirm')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('igtf_presented')), findsOneWidget);
++      expect(find.text('Pendiente de pago'), findsOneWidget);
++      expect(find.byKey(const Key('igtf_present')), findsNothing);
++      expect(repository.calls.single['taxCents'], 1155000);
++    });
++
++    testWidgets('si no se puede, dice por que y no ofrece firmar', (
++      tester,
++    ) async {
++      repository.currentIgtf = const IgtfDeclarationState(
++        period: '202610',
++        fortnight: Fortnight.first,
++        reason: 'La quincena todavía no termina.',
++      );
++      await pump(tester);
++
++      expect(find.text('La quincena todavía no termina.'), findsOneWidget);
++      expect(find.byKey(const Key('igtf_present')), findsNothing);
++    });
++
++    testWidgets('presentada ofrece complementar solo si el core deja', (
++      tester,
++    ) async {
++      repository.currentIgtf = IgtfDeclarationState(
++        period: '202610',
++        fortnight: Fortnight.first,
++        taxCents: 1155000,
++        declaration: _declaration,
++        canSupplement: true,
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('igtf_present')), findsNothing);
++      expect(find.byKey(const Key('igtf_supplement')), findsOneWidget);
++    });
++
++    testWidgets('cambiar de quincena pide la otra', (tester) async {
++      repository.currentIgtf = _ready;
++      await pump(tester);
++
++      await tester.tap(find.byKey(const Key('igtf_choice_2')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('igtf_card')), findsOneWidget);
++      expect(find.byKey(const Key('igtf_facts')), findsOneWidget);
++    });
++  });
++}
+-- 
+2.56.1.windows.1
+

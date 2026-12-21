@@ -1,0 +1,330 @@
+From 39176775237aa415859ab872b19ef2ca8e489907 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 16:12:17 -0400
+Subject: [PATCH] =?UTF-8?q?Consulta=20de=20c=C3=A9dula=20o=20RIF:=20aviso?=
+ =?UTF-8?q?=20de=20carga=20visible=20y=20aviso=20si=20tarda?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Con internet lento el spinner del botón no alcanzaba. Un bloque debajo del campo dice qué se consulta, a los 6 s avisa que tarda y pide revisar la conexión, y el campo no se edita mientras consulta. Se usa en el asistente de facturas y en Cobrar.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ lib/core/widgets/lookup_progress.dart         | 123 ++++++++++++++++++
+ .../presentation/screens/document_wizard.dart |  10 ++
+ .../screens/quick_charge_screen.dart          |  12 +-
+ test/core/widgets/lookup_progress_test.dart   |  49 +++++++
+ .../presentation/document_wizard_test.dart    |  31 +++++
+ 5 files changed, 223 insertions(+), 2 deletions(-)
+ create mode 100644 lib/core/widgets/lookup_progress.dart
+ create mode 100644 test/core/widgets/lookup_progress_test.dart
+
+diff --git a/lib/core/widgets/lookup_progress.dart b/lib/core/widgets/lookup_progress.dart
+new file mode 100644
+index 0000000..a3b7a9e
+--- /dev/null
++++ b/lib/core/widgets/lookup_progress.dart
+@@ -0,0 +1,123 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++
++/// Aviso visible de que se esta consultando un dato (la cedula o el RIF del
++/// cliente) mientras el servicio responde.
++///
++/// Con internet lento el autocompletado tarda y un boton con un spinner
++/// chico no alcanza: la persona no sabe si la app sigue trabajando. Este
++/// bloque va debajo del campo, con el mismo aspecto de los avisos
++/// ([InfoBanner]) y una pieza con el spinner; si pasa [slowAfter] sin
++/// respuesta suma una segunda linea que lo dice y pide revisar la conexion.
++///
++/// Es una region viva: el lector de pantalla anuncia la consulta y, mas
++/// tarde, la demora.
++class LookupProgress extends StatefulWidget {
++  /// Crea el aviso para [subject] (por ejemplo, `V123456789`).
++  const LookupProgress({
++    required this.subject,
++    super.key,
++    this.slowAfter = const Duration(seconds: 6),
++  });
++
++  /// Lo que se esta consultando, ya formateado.
++  final String subject;
++
++  /// Cuanto se espera antes de avisar que esta tardando.
++  final Duration slowAfter;
++
++  /// Segunda linea, cuando la consulta tarda.
++  static const slowMessage =
++      'Está tardando más de lo normal. Revisa tu conexión: seguimos '
++      'buscando.';
++
++  @override
++  State<LookupProgress> createState() => _LookupProgressState();
++}
++
++class _LookupProgressState extends State<LookupProgress> {
++  Timer? _timer;
++  bool _slow = false;
++
++  @override
++  void initState() {
++    super.initState();
++    _timer = Timer(widget.slowAfter, () {
++      if (mounted) setState(() => _slow = true);
++    });
++  }
++
++  @override
++  void dispose() {
++    _timer?.cancel();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final title = 'Consultando los datos de ${widget.subject}…';
++    return Semantics(
++      liveRegion: true,
++      label: _slow ? '$title ${LookupProgress.slowMessage}' : title,
++      excludeSemantics: true,
++      child: Container(
++        width: double.infinity,
++        padding: const EdgeInsets.all(AppSpacing.md),
++        decoration: BoxDecoration(
++          gradient: const LinearGradient(
++            colors: [AppColors.brand50, AppColors.surfaceWhite],
++            stops: [0, 0.7],
++          ),
++          borderRadius: BorderRadius.circular(AppRadius.xl),
++          border: Border.all(color: AppColors.infoBorder),
++        ),
++        child: Row(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          children: [
++            Container(
++              width: InfoBanner.pieceSize,
++              height: InfoBanner.pieceSize,
++              decoration: BoxDecoration(
++                color: AppColors.brand900,
++                borderRadius: BorderRadius.circular(AppRadius.md),
++              ),
++              alignment: Alignment.center,
++              child: const SizedBox.square(
++                dimension: 18,
++                child: CircularProgressIndicator(
++                  strokeWidth: 2.2,
++                  color: AppColors.surfaceWhite,
++                ),
++              ),
++            ),
++            const SizedBox(width: 14),
++            Expanded(
++              child: Padding(
++                padding: const EdgeInsets.only(top: 1),
++                child: Column(
++                  crossAxisAlignment: CrossAxisAlignment.start,
++                  children: [
++                    Text(title, style: AppTypography.alertTitle),
++                    if (_slow) ...[
++                      const SizedBox(height: 2),
++                      const Text(
++                        LookupProgress.slowMessage,
++                        key: Key('lookup_progress_slow'),
++                        style: AppTypography.alertBody,
++                      ),
++                    ],
++                  ],
++                ),
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/document_wizard.dart b/lib/features/invoicing/presentation/screens/document_wizard.dart
+index 2f4f730..c9fcad2 100644
+--- a/lib/features/invoicing/presentation/screens/document_wizard.dart
++++ b/lib/features/invoicing/presentation/screens/document_wizard.dart
+@@ -23,6 +23,7 @@ import 'package:seniat/core/widgets/data_list.dart';
+ import 'package:seniat/core/widgets/document_number_field.dart';
+ import 'package:seniat/core/widgets/empty_state_view.dart';
+ import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/core/widgets/lookup_progress.dart';
+ import 'package:seniat/core/widgets/process_scaffold.dart';
+ import 'package:seniat/core/widgets/segmented_choice.dart';
+ import 'package:seniat/core/widgets/status_tag.dart';
+@@ -969,6 +970,8 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+       hint: '123456789',
+       helperText: 'El RIF con sus 9 dígitos, o la cédula (V o E).',
+       controller: _rif,
++      // Mientras consulta no se edita: lo escrito es lo que se esta buscando.
++      enabled: !_searching,
+       errorText: _rifError,
+       textInputAction: TextInputAction.search,
+       onTypeChanged: (type) {
+@@ -978,6 +981,13 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+       onChanged: (_) => _clearLookup(),
+       onSubmitted: (_) => unawaited(_search()),
+     ),
++    // Con internet lento el spinner del boton no basta: un aviso a la vista
++    // dice que se esta consultando y, si tarda, que sigue en eso.
++    if (_searching)
++      LookupProgress(
++        key: const Key('draft_client_progress'),
++        subject: _fullRif,
++      ),
+     if (_lookupFailure case final failure?)
+       InfoBanner.error(
+         key: const Key('draft_client_error'),
+diff --git a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+index 8c4c99a..43e6188 100644
+--- a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
++++ b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+@@ -20,6 +20,7 @@ import 'package:seniat/core/widgets/data_list.dart';
+ import 'package:seniat/core/widgets/document_number_field.dart';
+ import 'package:seniat/core/widgets/empty_state_view.dart';
+ import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/core/widgets/lookup_progress.dart';
+ import 'package:seniat/core/widgets/process_scaffold.dart';
+ import 'package:seniat/core/widgets/status_tag.dart';
+ import 'package:seniat/features/invoicing/domain/contingency_logic.dart';
+@@ -123,6 +124,9 @@ class _QuickChargeScreenState extends ConsumerState<QuickChargeScreen>
+   String? _problem;
+   String? _retryRif;
+   String? _manualRif;
++
++  /// El RIF que se esta consultando, para decirlo en el aviso de carga.
++  String? _lookingRif;
+   FiscalParty? _client;
+ 
+   /// Domicilio fiscal del cliente persona juridica (08/12), precargado con el
+@@ -237,6 +241,7 @@ class _QuickChargeScreenState extends ConsumerState<QuickChargeScreen>
+     if (_searching) return;
+     _searching = true;
+     setState(() {
++      _lookingRif = rif;
+       _phase = _Phase.looking;
+       _rifError = null;
+       _problem = null;
+@@ -527,8 +532,11 @@ class _QuickChargeScreenState extends ConsumerState<QuickChargeScreen>
+   Widget _looking() => _frame(
+     step: 1,
+     title: 'Leyendo los datos del cliente…',
+-    children: const [
+-      Center(key: Key('qc_looking'), child: CircularProgressIndicator()),
++    children: [
++      LookupProgress(
++        key: const Key('qc_looking'),
++        subject: _lookingRif ?? widget.rif ?? '',
++      ),
+     ],
+   );
+ 
+diff --git a/test/core/widgets/lookup_progress_test.dart b/test/core/widgets/lookup_progress_test.dart
+new file mode 100644
+index 0000000..6635838
+--- /dev/null
++++ b/test/core/widgets/lookup_progress_test.dart
+@@ -0,0 +1,49 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/core/widgets/lookup_progress.dart';
++
++void main() {
++  Future<void> pump(WidgetTester tester, {Duration? slowAfter}) {
++    return tester.pumpWidget(
++      MaterialApp(
++        theme: AppTheme.light,
++        home: Scaffold(
++          body: LookupProgress(
++            subject: 'V123456789',
++            slowAfter: slowAfter ?? const Duration(seconds: 6),
++          ),
++        ),
++      ),
++    );
++  }
++
++  testWidgets('dice qué se consulta y muestra el spinner', (tester) async {
++    await pump(tester);
++
++    expect(find.text('Consultando los datos de V123456789…'), findsOneWidget);
++    expect(find.byType(CircularProgressIndicator), findsOneWidget);
++    expect(find.text(LookupProgress.slowMessage), findsNothing);
++  });
++
++  testWidgets('pasado el plazo avisa que tarda y pide revisar la conexión', (
++    tester,
++  ) async {
++    await pump(tester, slowAfter: const Duration(seconds: 3));
++
++    await tester.pump(const Duration(seconds: 2));
++    expect(find.text(LookupProgress.slowMessage), findsNothing);
++
++    await tester.pump(const Duration(seconds: 2));
++    expect(find.text(LookupProgress.slowMessage), findsOneWidget);
++  });
++
++  testWidgets('es una región viva para el lector de pantalla', (tester) async {
++    final semantics = tester.ensureSemantics();
++    await pump(tester);
++
++    final node = tester.getSemantics(find.byType(LookupProgress));
++    expect(node.label, contains('Consultando los datos de V123456789'));
++    semantics.dispose();
++  });
++}
+diff --git a/test/features/invoicing/presentation/document_wizard_test.dart b/test/features/invoicing/presentation/document_wizard_test.dart
+index 30884e2..40f8b35 100644
+--- a/test/features/invoicing/presentation/document_wizard_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_test.dart
+@@ -334,6 +334,37 @@ void main() {
+       await tester.pumpAndSettle();
+     });
+ 
++    testWidgets('mientras consulta el RIF se ve el aviso de carga, y si tarda '
++        'lo dice', (tester) async {
++      await _pump(tester);
++      final pending = Completer<Result<FiscalParty>>();
++      when(
++        () => _repository.taxpayer('J123456789'),
++      ).thenAnswer((_) => pending.future);
++
++      await _enterRif(tester, 'J', '123456789');
++      expect(find.byKey(const Key('draft_client_progress')), findsNothing);
++      // Sin pumpAndSettle: el spinner anima mientras dura la consulta.
++      final search = find.byKey(const Key('draft_client_search'));
++      await tester.ensureVisible(search);
++      await tester.tap(search);
++      await tester.pump();
++
++      expect(find.byKey(const Key('draft_client_progress')), findsOneWidget);
++      expect(
++        find.text('Consultando los datos de J123456789…'),
++        findsOneWidget,
++      );
++      expect(find.byKey(const Key('lookup_progress_slow')), findsNothing);
++
++      await tester.pump(const Duration(seconds: 7));
++      expect(find.byKey(const Key('lookup_progress_slow')), findsOneWidget);
++
++      pending.complete(const Success(_client));
++      await tester.pumpAndSettle();
++      expect(find.byKey(const Key('draft_client_progress')), findsNothing);
++    });
++
+     testWidgets('a RIF the directory does not know is used with a typed name', (
+       tester,
+     ) async {
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,96 @@
+{
+  "rif": "V200000982",
+  "nombre": "AGENTE DE PRUEBA",
+  "periodo": {
+    "codigo": "202612",
+    "etiqueta": "Diciembre - 2026"
+  },
+  "emitidoEl": "2026-12-08T10:20:00.000-04:00",
+  "documentos": 1,
+  "renglones": [
+    {
+      "numeroOperacion": 1,
+      "documentoId": "fa05de49-adaf-459a-90ce-47a5577c872a",
+      "fecha": "2026-12-08",
+      "rif": "V200000981",
+      "nombre": "PROVEEDOR DE PRUEBA",
+      "tipoProveedor": null,
+      "numeroComprobanteRetencion": "20261200000001",
+      "fechaAplicacionRetencion": "2026-12-08",
+      "numeroFactura": "000001",
+      "numeroControl": "00-00000001",
+      "numeroNotaDebito": null,
+      "numeroNotaCredito": null,
+      "tipoTransaccion": {
+        "codigo": "01",
+        "etiqueta": "Registro"
+      },
+      "numeroDocumentoAfectado": null,
+      "totalComprasConIva": 1310.0,
+      "comprasSinDerechoCredito": 0.0,
+      "exentas": 0.0,
+      "exoneradas": 0.0,
+      "noSujetas": 0.0,
+      "baseImponible": 1000.0,
+      "alicuota": 31.0,
+      "impuesto": 310.0,
+      "ivaRetenido": 232.5,
+      "deducibilidad": "DE",
+      "alicuotaEtiqueta": "16 % + 15 % adic.",
+      "ivaGeneralSobreAdicional": 160.0,
+      "ivaAdicional15": 150.0
+    }
+  ],
+  "totales": {
+    "totalComprasConIva": 1310.0,
+    "comprasSinDerechoCredito": 0.0,
+    "exentas": 0.0,
+    "exoneradas": 0.0,
+    "noSujetas": 0.0,
+    "baseImponible": 1000.0,
+    "impuesto": 310.0,
+    "ivaRetenido": 232.5
+  },
+  "resumen": {
+    "importacionGeneral": {
+      "baseImponible": 0.0,
+      "creditoFiscal": 0.0
+    },
+    "importacionGeneralAdicional": {
+      "baseImponible": 0.0,
+      "creditoFiscal": 0.0
+    },
+    "importacionReducida": {
+      "baseImponible": 0.0,
+      "creditoFiscal": 0.0
+    },
+    "importacionExentasExoneradas": 0.0,
+    "internasGeneral": {
+      "baseImponible": 0.0,
+      "creditoFiscal": 0.0
+    },
+    "internasGeneralAdicional": {
+      "baseImponible": 1000.0,
+      "creditoFiscal": 310.0
+    },
+    "internasGeneralAdicionalDesglose": {
+      "ivaGeneralSobreAdicional": 160.0,
+      "ivaAdicional15": 150.0
+    },
+    "internasReducida": {
+      "baseImponible": 0.0,
+      "creditoFiscal": 0.0
+    },
+    "internasExentas": 0.0,
+    "exoneradas": 0.0,
+    "noSujetas": 0.0,
+    "sinDerechoCredito": 0.0,
+    "totalGeneral": 1310.0,
+    "creditosTotalmenteDeducibles": 310.0,
+    "creditosParcialmenteDeducibles": 0.0,
+    "totalCreditosDeducibles": 310.0,
+    "ivaRetenidoVendedor": 232.5,
+    "ivaRetenidoImportacion": 0.0,
+    "ajusteCreditosAnteriores": 0.0
+  }
+}

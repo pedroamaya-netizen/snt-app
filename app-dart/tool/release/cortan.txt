@@ -1,0 +1,7 @@
+# Quienes pueden cortar una version desde el pipeline de dev (job cortar-version).
+# Un usuario de GitLab por linea (el login, $GITLAB_USER_LOGIN), no el nombre.
+# Para sumar a alguien: un MR que lo agregue aca. Lista vacia = nadie corta.
+#
+ezequiel3dlink    # Ezequiel Frias
+guillermoAHO      # Guillermo Hernandez
+teofilo_3dlink    # Teofilo Fernandez

@@ -1,0 +1,5 @@
+{
+  "dev": ["af1190ec918c338b9eb30c1e5cafe49d189414a7437b6448a1d87dfa616faedb"],
+  "staging": ["af1190ec918c338b9eb30c1e5cafe49d189414a7437b6448a1d87dfa616faedb"],
+  "prod": ["af1190ec918c338b9eb30c1e5cafe49d189414a7437b6448a1d87dfa616faedb"]
+}

@@ -1,0 +1,335 @@
+From 20f51d01361a09f5a3e0bcf69cc08e788de66597 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 00:16:22 -0400
+Subject: [PATCH] Plazo de entrega del comprobante de IVA: 2 dias habiles tras
+ la quincena, con aviso si ya paso
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    | 19 ++++++
+ .../invoicing/domain/withholding_logic.dart   | 53 +++++++++++++++++
+ .../screens/withholding_screen.dart           | 29 ++++++++++
+ .../widgets/withholding_voucher_view.dart     | 28 +++++++++
+ .../domain/withholding_logic_test.dart        | 58 +++++++++++++++++++
+ .../withholding_screens_test.dart             | 29 ++++++++++
+ 6 files changed, 216 insertions(+)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..87c8a03 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,22 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Plazo para entregar el comprobante de IVA (19-dic-2026)
++
++Como la web y V2: el comprobante de retención de IVA se entrega al proveedor dentro de los **2 días hábiles
++siguientes al fin de la quincena** del documento (días 1 a 15 o 16 a fin de mes).
++
++- **Cálculo** (`domain/withholding_logic.dart`): `withholdingDeadline(fechaDelDocumento)` cuenta 2 días
++  hábiles (lunes a viernes, en hora de Caracas) desde el fin de la quincena; `withholdingOverdue(plazo, día)`
++  compara por día de Caracas (el último día del plazo aún está a tiempo); `withholdingDeadlineNotice` arma el
++  texto y si va en alerta.
++- **Antes de firmar** (`WithholdingScreen`): aviso «Plazo para entregarlo al proveedor: hasta el dd/mm/aaaa»;
++  si hoy ya pasó, aviso amarillo «Fuera de plazo». No bloquea: se puede emitir igual.
++- **Comprobante emitido** (`WithholdingVoucherView`, lo ven agente y proveedor): el mismo plazo, calculado con
++  la fecha del documento retenido (o la de emisión si falta) y comparado con el día en que se emitió; si se
++  emitió tarde, «Emitido fuera de plazo».
++- **Orientativo:** no considera feriados. La regla es de la providencia SNAT/2015/0049 y está por validar con
++  el Equipo Tributario; el core no la publica ni la valida (si la quiere hacer cumplir, sería un código de
++  error nuevo del core, hoy no hay).
++- **Sin cambios en el core.**
+diff --git a/lib/features/invoicing/domain/withholding_logic.dart b/lib/features/invoicing/domain/withholding_logic.dart
+index 2c8c47e..c02b9c1 100644
+--- a/lib/features/invoicing/domain/withholding_logic.dart
++++ b/lib/features/invoicing/domain/withholding_logic.dart
+@@ -168,6 +168,59 @@ String formatRatePercent(double percent) {
+   return '${percent.toStringAsFixed(2).replaceAll('.', ',')} %';
+ }
+ 
++/// El plazo orientativo para entregar el comprobante de IVA al proveedor
++/// (18/12, como la web y V2): **2 dias habiles** despues de terminar la
++/// quincena en que cae [documentDate] (dias 1 a 15 o 16 a fin de mes). Va
++/// como el dia de Caracas a las 00:00 en UTC, listo para [formatShortDate].
++///
++/// Orientativo: no considera feriados. La regla es de la providencia
++/// SNAT/2015/0049 y esta por validar con el Equipo Tributario; el core no
++/// la publica.
++DateTime withholdingDeadline(DateTime documentDate) {
++  final day = caracasDate(documentDate);
++  // El fin de la quincena: el 15, o el ultimo dia del mes.
++  var end = DateTime.utc(day.year, day.month, day.day <= 15 ? 15 : 0);
++  if (day.day > 15) end = DateTime.utc(day.year, day.month + 1, 0);
++  var left = 2;
++  while (left > 0) {
++    end = end.add(const Duration(days: 1));
++    if (end.weekday != DateTime.saturday && end.weekday != DateTime.sunday) {
++      left--;
++    }
++  }
++  return DateTime.utc(end.year, end.month, end.day, 4);
++}
++
++/// Si [on] (el dia en que se emite o se mira el comprobante) ya paso del
++/// [deadline] de [withholdingDeadline]: se compara el dia de Caracas.
++bool withholdingOverdue(DateTime deadline, DateTime on) {
++  final d = caracasDate(deadline);
++  final o = caracasDate(on);
++  return DateTime.utc(o.year, o.month, o.day).isAfter(
++    DateTime.utc(d.year, d.month, d.day),
++  );
++}
++
++/// El aviso del plazo: el texto y si va en alerta. `documentDate` es la
++/// fecha del documento que se retiene y [on] el dia en que se emite (o se
++/// emitio) el comprobante.
++({String text, bool late}) withholdingDeadlineNotice(
++  DateTime documentDate,
++  DateTime on,
++) {
++  final deadline = withholdingDeadline(documentDate);
++  final late = withholdingOverdue(deadline, on);
++  final until = formatShortDate(deadline);
++  return (
++    text: late
++        ? 'El plazo para entregarlo al proveedor era hasta el $until: '
++              '2 días hábiles después de terminar la quincena del documento.'
++        : 'Plazo para entregarlo al proveedor: hasta el $until, 2 días '
++              'hábiles después de terminar la quincena del documento.',
++    late: late,
++  );
++}
++
+ /// El nombre del PDF del comprobante.
+ String withholdingPdfFileName(WithholdingVoucher voucher) =>
+     'comprobante-retencion-${voucher.number}.pdf';
+diff --git a/lib/features/invoicing/presentation/screens/withholding_screen.dart b/lib/features/invoicing/presentation/screens/withholding_screen.dart
+index c14a226..cd97fe7 100644
+--- a/lib/features/invoicing/presentation/screens/withholding_screen.dart
++++ b/lib/features/invoicing/presentation/screens/withholding_screen.dart
+@@ -42,8 +42,12 @@ class WithholdingScreen extends ConsumerWidget {
+     this.onBack,
+     this.onCertificate,
+     this.pdfBuilder = defaultWithholdingPdfBuilder,
++    this.now,
+   });
+ 
++  /// El dia de hoy para el aviso del plazo; los tests lo fijan.
++  final DateTime? now;
++
+   /// Id del documento recibido.
+   final String documentId;
+ 
+@@ -67,6 +71,7 @@ class WithholdingScreen extends ConsumerWidget {
+         onBack: onBack,
+         onCertificate: onCertificate,
+         pdfBuilder: pdfBuilder,
++        now: now,
+       ),
+       AsyncError(:final error) => withholdingFrame(
+         onBack: onBack,
+@@ -121,9 +126,11 @@ class _WithholdingBody extends ConsumerStatefulWidget {
+     required this.onBack,
+     required this.onCertificate,
+     required this.pdfBuilder,
++    required this.now,
+     super.key,
+   });
+ 
++  final DateTime? now;
+   final WithholdingData data;
+   final String documentId;
+   final VoidCallback? onBack;
+@@ -174,6 +181,27 @@ class _WithholdingBodyState extends ConsumerState<_WithholdingBody> {
+     );
+   }
+ 
++  /// El plazo de entrega del comprobante (18/12): 2 dias habiles despues de
++  /// la quincena del documento; en alerta si hoy ya paso.
++  Widget _deadlineBanner(FiscalDocument d) {
++    final notice = withholdingDeadlineNotice(
++      d.issuedAt,
++      widget.now ?? DateTime.now(),
++    );
++    return notice.late
++        ? InfoBanner.warning(
++            key: const Key('withholding_deadline'),
++            title: 'Fuera de plazo',
++            message:
++                '${notice.text} Puedes emitirlo igual, pero saldrá como '
++                'emitido fuera de plazo.',
++          )
++        : InfoBanner.info(
++            key: const Key('withholding_deadline'),
++            message: notice.text,
++          );
++  }
++
+   @override
+   Widget build(BuildContext context) {
+     final data = widget.data;
+@@ -243,6 +271,7 @@ class _WithholdingBodyState extends ConsumerState<_WithholdingBody> {
+             onPressed: widget.onCertificate,
+           ),
+         ] else ...[
++          _deadlineBanner(d),
+           const Text('Porcentaje', style: AppTypography.sectionTitle),
+           Text(
+             withholdingPercentageLabel(null, note: _note),
+diff --git a/lib/features/invoicing/presentation/widgets/withholding_voucher_view.dart b/lib/features/invoicing/presentation/widgets/withholding_voucher_view.dart
+index 169f158..c168b34 100644
+--- a/lib/features/invoicing/presentation/widgets/withholding_voucher_view.dart
++++ b/lib/features/invoicing/presentation/widgets/withholding_voucher_view.dart
+@@ -152,6 +152,7 @@ class _WithholdingVoucherViewState
+             ),
+           ],
+         ),
++        _DeadlineNotice(voucher: voucher),
+         if (_problem case final problem?)
+           InfoBanner.error(
+             key: const Key('withholding_download_error'),
+@@ -161,3 +162,30 @@ class _WithholdingVoucherViewState
+     );
+   }
+ }
++
++/// El plazo de entrega del comprobante de IVA al proveedor: se compara el
++/// dia en que se emitio con el plazo de la quincena de su documento. Un
++/// comprobante emitido fuera de plazo lo avisa en alerta.
++class _DeadlineNotice extends StatelessWidget {
++  const _DeadlineNotice({required this.voucher});
++
++  final WithholdingVoucher voucher;
++
++  @override
++  Widget build(BuildContext context) {
++    final notice = withholdingDeadlineNotice(
++      voucher.documentDate ?? voucher.issuedAt,
++      voucher.issuedAt,
++    );
++    return notice.late
++        ? InfoBanner.warning(
++            key: const Key('withholding_deadline'),
++            title: 'Emitido fuera de plazo',
++            message: notice.text,
++          )
++        : InfoBanner.info(
++            key: const Key('withholding_deadline'),
++            message: notice.text,
++          );
++  }
++}
+diff --git a/test/features/invoicing/domain/withholding_logic_test.dart b/test/features/invoicing/domain/withholding_logic_test.dart
+index 60dc921..52926dc 100644
+--- a/test/features/invoicing/domain/withholding_logic_test.dart
++++ b/test/features/invoicing/domain/withholding_logic_test.dart
+@@ -34,6 +34,64 @@ void main() {
+     });
+   });
+ 
++  group('plazo del comprobante (18/12)', () {
++    String until(String day) => formatShortDate(
++      withholdingDeadline(parseCaracasDay(day)),
++    );
++
++    test('are 2 business days after the end of the fortnight', () {
++      // 2a quincena de octubre: fin sabado 31 -> lunes 2 y martes 3.
++      expect(until('2026-10-28'), '03/11/2026');
++      // 1a quincena: fin jueves 15 -> viernes 16 y lunes 19.
++      expect(until('2026-10-10'), '19/10/2026');
++      expect(until('2026-10-15'), '19/10/2026');
++      expect(until('2026-10-16'), '03/11/2026');
++    });
++
++    test('cross the year and skip weekends', () {
++      // Fin jueves 31 de diciembre -> viernes 1 y lunes 4.
++      expect(until('2026-12-16'), '04/01/2027');
++      // Fin domingo 15 de febrero -> lunes 16 y martes 17.
++      expect(until('2026-02-10'), '17/02/2026');
++    });
++
++    test('it is late only after the deadline day, in Caracas time', () {
++      final deadline = withholdingDeadline(parseCaracasDay('2026-10-28'));
++
++      expect(
++        withholdingOverdue(deadline, parseCaracasDay('2026-11-03')),
++        isFalse,
++      );
++      expect(
++        withholdingOverdue(
++          deadline,
++          DateTime.parse('2026-11-03T23:30:00-04:00'),
++        ),
++        isFalse,
++      );
++      expect(
++        withholdingOverdue(deadline, parseCaracasDay('2026-11-04')),
++        isTrue,
++      );
++    });
++
++    test('the notice says until when and flags the late ones', () {
++      final onTime = withholdingDeadlineNotice(
++        parseCaracasDay('2026-10-28'),
++        parseCaracasDay('2026-11-02'),
++      );
++      final late = withholdingDeadlineNotice(
++        parseCaracasDay('2026-10-28'),
++        parseCaracasDay('2026-11-05'),
++      );
++
++      expect(onTime.late, isFalse);
++      expect(onTime.text, contains('hasta el 03/11/2026'));
++      expect(late.late, isTrue);
++      expect(late.text, contains('era hasta el 03/11/2026'));
++    });
++  });
++
+   group('porcentajes', () {
+     test('en factura se puede subir a 100; en nota no se elige', () {
+       expect(withholdingPercentageChoices(FiscalDocumentType.invoice), [
+diff --git a/test/features/invoicing/presentation/withholding_screens_test.dart b/test/features/invoicing/presentation/withholding_screens_test.dart
+index ae71015..b0d656b 100644
+--- a/test/features/invoicing/presentation/withholding_screens_test.dart
++++ b/test/features/invoicing/presentation/withholding_screens_test.dart
+@@ -192,6 +192,35 @@ void main() {
+       expect(percentage, 100);
+     });
+ 
++    testWidgets('avisa el plazo de entrega de la quincena', (
++      tester,
++    ) async {
++      await _pump(
++        tester,
++        WithholdingScreen(
++          documentId: 'doc-1',
++          pdfBuilder: _fakePdf,
++          now: DateTime.parse('2026-11-02T10:00:00-04:00'),
++        ),
++      );
++      expect(find.textContaining('hasta el 03/11/2026'), findsOneWidget);
++      expect(find.text('Fuera de plazo'), findsNothing);
++    });
++
++    testWidgets('pasado el plazo lo marca y deja emitir igual', (tester) async {
++      await _pump(
++        tester,
++        WithholdingScreen(
++          documentId: 'doc-1',
++          pdfBuilder: _fakePdf,
++          now: DateTime.parse('2026-11-05T10:00:00-04:00'),
++        ),
++      );
++      expect(find.text('Fuera de plazo'), findsOneWidget);
++      // Se puede emitir igual.
++      expect(find.byKey(const Key('withholding_sign')), findsOneWidget);
++    });
++
+     testWidgets('en una nota no se elige porcentaje', (tester) async {
+       await _pump(
+         tester,
+-- 
+2.56.1.windows.1
+

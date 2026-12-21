@@ -1,0 +1,2228 @@
+From a684aebc94adc67d28dc2cb27121e5812e310653 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 14:11:13 -0400
+Subject: [PATCH] =?UTF-8?q?Renta=20(ISLR):=20declaraci=C3=B3n=20definitiva?=
+ =?UTF-8?q?=20y=20estimada=20con=20planilla=20del=20core?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Facturación → Renta (ISLR): opciones por ejercicio y forma, planilla de
+apartados y casillas que manda el core (las editables son campos de monto),
+«Calcular» devuelve todo recalculado y «Presentar» firma con la hoja
+compartida. La app no suma ni aplica tarifas. Contrato propuesto bajo
+/api/invoicing/declarations/islr.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  30 +
+ lib/core/router/invoicing_routes.dart         |  41 ++
+ .../invoicing/data/declarations_api.dart      |  96 +++
+ .../data/dtos/vat_declaration_dto.dart        |  56 ++
+ .../domain/declarations_repository.dart       |  28 +
+ .../domain/entities/islr_return.dart          | 171 +++++
+ .../domain/vat_declaration_logic.dart         |  44 ++
+ .../presentation/islr_return_notifier.dart    | 169 +++++
+ .../presentation/islr_return_notifier.g.dart  | 216 ++++++
+ .../screens/invoicing_screen.dart             |  11 +
+ .../screens/islr_return_form_screen.dart      | 268 ++++++++
+ .../screens/islr_return_screen.dart           | 134 ++++
+ .../invoicing/declarations_test_support.dart  |  49 ++
+ test/features/invoicing/islr_return_test.dart | 620 ++++++++++++++++++
+ .../presentation/invoicing_screen_test.dart   |  18 +
+ 15 files changed, 1951 insertions(+)
+ create mode 100644 lib/features/invoicing/domain/entities/islr_return.dart
+ create mode 100644 lib/features/invoicing/presentation/islr_return_notifier.dart
+ create mode 100644 lib/features/invoicing/presentation/islr_return_notifier.g.dart
+ create mode 100644 lib/features/invoicing/presentation/screens/islr_return_form_screen.dart
+ create mode 100644 lib/features/invoicing/presentation/screens/islr_return_screen.dart
+ create mode 100644 test/features/invoicing/islr_return_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index a9f151c..7ac5049 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2463,3 +2463,33 @@ el resto de lo nuevo).
+ - **Fuera de C6:** «Tasas e impuestos» (99016) es aduanero y no va en la app;
+   enajenación de inmuebles (99033), envite y azar (99022) y la vista JBIF
+   quedan para cuando Tributos diga que tienen uso móvil.
++
++## Renta (ISLR): declaración definitiva y estimada (C5b, 19/12/2026)
++
++La planilla de renta de la web tiene unas cuarenta casillas en nueve pasos y
++sus totales los suma el navegador. En el teléfono es **Facturación → Renta
++(ISLR)** y no repite esa lógica: el core manda la planilla entera y la
++recalcula; la app solo muestra, deja escribir y firma. El acceso aparece solo
++si el core responde (404 → oculto) y hay algo que declarar.
++
++- **Opciones:** una tarjeta por ejercicio y forma (definitiva o estimada). Si
++  se puede, «Iniciar o continuar» (avisa si sería extemporánea); si ya se
++  presentó, muestra estado, planilla e impuesto; si no, el motivo del core.
++- **Planilla:** apartados y casillas tal como los manda el core (`numero`,
++  `etiqueta`, `valor`, `editable`, `ayuda`). Las editables son campos de
++  monto; las demás, filas de solo lectura.
++- **Calcular:** manda las casillas escritas y el core devuelve todo
++  recalculado (totales, tarifa, rebajas, impuesto o crédito). Mientras haya
++  cambios sin calcular, «Presentar» queda deshabilitado: lo firmado es lo
++  visto.
++- **Presentar:** firma con `SignSheet`. Texto: `DECLARACION_ISLR`, `forma`,
++  `ejercicio`, `declaracion` (id del borrador), `total` (céntimos) y
++  `llave`. Si las cifras cambiaron, el core responde `MONTO_DESACTUALIZADO`.
++- **Contrato propuesto:** `GET …/declarations/islr/options`, `POST
++  …/declarations/islr` (inicia o retoma), `PUT …/{id}/items` y `POST
++  …/{id}/register` (nota técnica §15).
++- **Fuera de C5b:** sustitutivas, compensaciones de excedentes, dividendos,
++  cargas familiares por casilla, planilla de pago por porciones y la
++  declaración de renta de personas jurídicas con sus catálogos. Si el core
++  manda esas casillas como editables, la planilla genérica las muestra; lo
++  demás queda para cuando Tributos lo pida.
+diff --git a/lib/core/router/invoicing_routes.dart b/lib/core/router/invoicing_routes.dart
+index 90a9503..32c048e 100644
+--- a/lib/core/router/invoicing_routes.dart
++++ b/lib/core/router/invoicing_routes.dart
+@@ -6,8 +6,10 @@ import 'package:go_router/go_router.dart';
+ import 'package:seniat/core/device/device_providers.dart';
+ import 'package:seniat/core/router/routes.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
+ import 'package:seniat/features/invoicing/domain/proforma_qr.dart';
+ import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/islr_return_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/islr_withholding_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/catalog_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/contingency_new_screen.dart';
+@@ -23,6 +25,8 @@ import 'package:seniat/features/invoicing/presentation/screens/invoice_new_scree
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_books_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_certificate_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_screen.dart';
++import 'package:seniat/features/invoicing/presentation/screens/islr_return_form_screen.dart';
++import 'package:seniat/features/invoicing/presentation/screens/islr_return_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/islr_withholding_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/my_code_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/note_qr_screen.dart';
+@@ -139,6 +143,13 @@ abstract final class InvoicingRoutes {
+   /// Aporte DPP (forma 99019).
+   static const dpp = '/facturas/aporte-dpp';
+ 
++  /// Renta (ISLR): las declaraciones que el core ofrece.
++  static const islrReturns = '/facturas/renta';
++
++  /// La planilla de renta del ejercicio [year] y la forma [form].
++  static String islrReturnPath(int year, IslrReturnForm form) =>
++      '$islrReturns/$year/${form.code}';
++
+   /// Comprobante de retencion de ISLR de un documento recibido.
+   static const islrWithholding = '/facturas/documento/:id/retencion-islr';
+ 
+@@ -296,6 +307,9 @@ abstract final class InvoicingRoutes {
+           onDpp: (ref.watch(dppAvailableProvider).value ?? false)
+               ? () => unawaited(context.push(dpp))
+               : null,
++          onIslrReturn: (ref.watch(islrReturnAvailableProvider).value ?? false)
++              ? () => unawaited(context.push(islrReturns))
++              : null,
+           initialTab: state.uri.queryParameters[homeTabParam] == homeReceivedTab
+               ? DocumentTab.received
+               : DocumentTab.issued,
+@@ -314,6 +328,33 @@ abstract final class InvoicingRoutes {
+         ),
+       ),
+     ),
++    GoRoute(
++      path: islrReturns,
++      builder: (context, state) => IslrReturnScreen(
++        onBack: context.canPop() ? context.pop : null,
++        onOpen: (year, form) =>
++            unawaited(context.push(islrReturnPath(year, form))),
++      ),
++    ),
++    GoRoute(
++      path: '$islrReturns/:year/:form',
++      builder: (context, state) {
++        final year = int.tryParse(state.pathParameters['year'] ?? '');
++        final form = IslrReturnForm.fromCode(
++          state.pathParameters['form'] ?? '',
++        );
++        if (year == null || form == null) {
++          return IslrReturnScreen(
++            onBack: context.canPop() ? context.pop : null,
++          );
++        }
++        return IslrReturnFormScreen(
++          year: year,
++          form: form,
++          onBack: context.canPop() ? context.pop : null,
++        );
++      },
++    ),
+     GoRoute(
+       path: dpp,
+       builder: (context, state) =>
+diff --git a/lib/features/invoicing/data/declarations_api.dart b/lib/features/invoicing/data/declarations_api.dart
+index 51724af..170539c 100644
+--- a/lib/features/invoicing/data/declarations_api.dart
++++ b/lib/features/invoicing/data/declarations_api.dart
+@@ -6,6 +6,7 @@ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -206,6 +207,89 @@ class DeclarationsApi implements DeclarationsRepository {
+     );
+   }
+ 
++  static final _validDraft = RegExp(r'^[A-Za-z0-9-]{1,64}$');
++  static final _validCasilla = RegExp(r'^[A-Za-z0-9]{1,8}$');
++
++  static const _invalidDraft = ValidationFailure(
++    message: 'La declaración no es válida.',
++  );
++
++  @override
++  Future<Result<List<IslrReturnOption>?>> islrReturnOptions() async {
++    final result = await _send<Map<String, dynamic>, List<IslrReturnOption>?>(
++      () => _dio.get<Map<String, dynamic>>(DeclarationPaths.islrOptions),
++      VatDeclarationDto.islrReturnOptions,
++    );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
++  @override
++  Future<Result<IslrReturnDraft>> startIslrReturn({
++    required int year,
++    required IslrReturnForm form,
++  }) => _send<Map<String, dynamic>, IslrReturnDraft>(
++    () => _dio.post<Map<String, dynamic>>(
++      DeclarationPaths.islr,
++      data: {'ejercicio': year, 'forma': form.code},
++    ),
++    VatDeclarationDto.islrReturnDraft,
++  );
++
++  @override
++  Future<Result<IslrReturnDraft>> saveIslrReturn({
++    required String draftId,
++    required Map<String, int> valuesCents,
++  }) {
++    if (!_validDraft.hasMatch(draftId) ||
++        !valuesCents.keys.every(_validCasilla.hasMatch)) {
++      return Future.value(const Error(_invalidDraft));
++    }
++    return _send<Map<String, dynamic>, IslrReturnDraft>(
++      () => _dio.put<Map<String, dynamic>>(
++        DeclarationPaths.islrItems(draftId),
++        data: {
++          'items': {
++            for (final entry in valuesCents.entries)
++              entry.key: entry.value / 100,
++          },
++        },
++      ),
++      VatDeclarationDto.islrReturnDraft,
++    );
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentIslrReturn({
++    required String draftId,
++    required int totalCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) {
++    if (!_validDraft.hasMatch(draftId)) {
++      return Future.value(const Error(_invalidDraft));
++    }
++    return _send<Map<String, dynamic>, VatDeclaration>(
++      () => _dio.post<Map<String, dynamic>>(
++        DeclarationPaths.islrRegister(draftId),
++        data: {
++          'totalAPagar': totalCents / 100,
++          ...switch (authorization) {
++            KeyAuthorization(:final key) => {'pin': key},
++            DeviceAuthorization(:final signature) => {
++              'firmaDispositivo': signature,
++            },
++          },
++        },
++        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
++      ),
++      VatDeclarationDto.declarationOf,
++      failureOf: facturadorSigningFailure,
++    );
++  }
++
+   @override
+   Future<Result<IgtfDeclarationState?>> igtf(
+     String period,
+@@ -301,6 +385,18 @@ abstract final class DeclarationPaths {
+   /// → `/api/v1/me/declaraciones/dpp`.
+   static const dpp = '/api/invoicing/declarations/dpp';
+ 
++  /// `GET` las declaraciones de renta que el core ofrece (ejercicio y forma).
++  static const islrOptions = '/api/invoicing/declarations/islr/options';
++
++  /// `POST` inicia (o retoma) una declaracion de renta → borrador.
++  static const islr = '/api/invoicing/declarations/islr';
++
++  /// `PUT` las casillas escritas del borrador [id] → borrador recalculado.
++  static String islrItems(String id) => '$islr/$id/items';
++
++  /// `POST` presenta el borrador [id] (firmado).
++  static String islrRegister(String id) => '$islr/$id/register';
++
+   /// `POST` el calculo del aporte DPP → `/api/v1/me/declaraciones/dpp/calculo`.
+   static const dppCalculation = '/api/invoicing/declarations/dpp/calculation';
+ }
+diff --git a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+index e7b6391..e46f46d 100644
+--- a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
++++ b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+@@ -1,6 +1,7 @@
+ import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -47,6 +48,61 @@ abstract final class VatDeclarationDto {
+     );
+   }
+ 
++  /// `GET` de las declaraciones de renta: `{ opciones: [{ ejercicio, forma,
++  /// puedeIniciar, extemporanea?, declaracion?, motivo? }] }`. Las formas que
++  /// esta version no conoce se saltan.
++  static List<IslrReturnOption> islrReturnOptions(Map<String, dynamic> json) =>
++      [
++        for (final raw in (json['opciones'] as List<dynamic>?) ?? const [])
++          if (IslrReturnForm.fromCode(
++                (raw as Map<String, dynamic>)['forma']! as String,
++              )
++              case final form?)
++            IslrReturnOption(
++              year: (raw['ejercicio']! as num).toInt(),
++              form: form,
++              canStart: raw['puedeIniciar'] == true,
++              late: raw['extemporanea'] == true,
++              declaration: raw['declaracion'] is Map<String, dynamic>
++                  ? declarationOf(raw['declaracion'] as Map<String, dynamic>)
++                  : null,
++              reason: raw['motivo'] as String?,
++            ),
++      ];
++
++  /// El borrador de renta: `{ id, ejercicio, forma, secciones: [{ id,
++  /// titulo, casillas: [{ numero, etiqueta, valor, editable, ayuda? }] }],
++  /// totalAPagar, credito, puedeRegistrar, motivo? }`.
++  static IslrReturnDraft islrReturnDraft(Map<String, dynamic> json) =>
++      IslrReturnDraft(
++        id: json['id']! as String,
++        year: (json['ejercicio']! as num).toInt(),
++        form:
++            IslrReturnForm.fromCode(json['forma']! as String) ??
++            (throw const FormatException('forma de renta desconocida')),
++        sections: [
++          for (final raw in json['secciones']! as List<dynamic>)
++            IslrReturnSection(
++              id: (raw as Map<String, dynamic>)['id']! as String,
++              title: raw['titulo']! as String,
++              casillas: [
++                for (final c in raw['casillas']! as List<dynamic>)
++                  IslrReturnCasilla(
++                    number: '${(c as Map<String, dynamic>)['numero']!}',
++                    label: c['etiqueta']! as String,
++                    valueCents: centsOf(c['valor']),
++                    editable: c['editable'] == true,
++                    help: c['ayuda'] as String?,
++                  ),
++              ],
++            ),
++        ],
++        payableCents: centsOf(json['totalAPagar']),
++        creditCents: centsOf(json['credito']),
++        canRegister: json['puedeRegistrar'] == true,
++        reason: json['motivo'] as String?,
++      );
++
+   /// `GET` de la forma 99019: `{ periodo, declaracion?, puedePresentar,
+   /// extemporanea, motivo? }`.
+   static DppDeclarationState dpp(Map<String, dynamic> json, String period) {
+diff --git a/lib/features/invoicing/domain/declarations_repository.dart b/lib/features/invoicing/domain/declarations_repository.dart
+index 2a4e9b3..f89da9b 100644
+--- a/lib/features/invoicing/domain/declarations_repository.dart
++++ b/lib/features/invoicing/domain/declarations_repository.dart
+@@ -1,6 +1,7 @@
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -85,6 +86,33 @@ abstract interface class DeclarationsRepository {
+     required String idempotencyKey,
+   });
+ 
++  /// Las declaraciones de renta (ISLR) que el core ofrece: por ejercicio y
++  /// forma. `null` si el core todavia no publica este servicio.
++  Future<Result<List<IslrReturnOption>?>> islrReturnOptions();
++
++  /// Inicia (o retoma) la declaracion [form] del ejercicio [year] y devuelve
++  /// el borrador con todo calculado por el core.
++  Future<Result<IslrReturnDraft>> startIslrReturn({
++    required int year,
++    required IslrReturnForm form,
++  });
++
++  /// Guarda las casillas escritas de [draftId] (`numero → centimos`) y
++  /// devuelve el borrador recalculado por el core.
++  Future<Result<IslrReturnDraft>> saveIslrReturn({
++    required String draftId,
++    required Map<String, int> valuesCents,
++  });
++
++  /// Presenta el borrador [draftId] con el [totalCents] a pagar que se vio y
++  /// firmo. Lo demas, como en [presentVat].
++  Future<Result<VatDeclaration>> presentIslrReturn({
++    required String draftId,
++    required int totalCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  });
++
+   /// Presenta la forma 99021 de la [fortnight] de [period] con las
+   /// [operations] operaciones y el impuesto [taxCents] que se vieron y
+   /// firmaron. Con [supplement] es una complementaria. Lo demas, como en
+diff --git a/lib/features/invoicing/domain/entities/islr_return.dart b/lib/features/invoicing/domain/entities/islr_return.dart
+new file mode 100644
+index 0000000..5647bf9
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/islr_return.dart
+@@ -0,0 +1,171 @@
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++
++/// Cual declaracion de renta (ISLR) del ejercicio.
++enum IslrReturnForm {
++  /// La del ejercicio ya terminado.
++  definitive('DEFINITIVA', 'Definitiva'),
++
++  /// El adelanto de la renta del ejercicio en curso.
++  estimated('ESTIMADA', 'Estimada');
++
++  const IslrReturnForm(this.code, this.label);
++
++  /// El codigo del core.
++  final String code;
++
++  /// El texto para el contribuyente.
++  final String label;
++
++  /// La forma de [code], o `null` si esta version no la conoce.
++  static IslrReturnForm? fromCode(String code) {
++    for (final form in values) {
++      if (form.code == code) return form;
++    }
++    return null;
++  }
++}
++
++/// Una declaracion de renta que el core ofrece al contribuyente: de que
++/// ejercicio y de cual forma, y si se puede iniciar. La app no decide nada de
++/// eso: lo lee.
++class IslrReturnOption {
++  /// Crea la opcion.
++  const IslrReturnOption({
++    required this.year,
++    required this.form,
++    this.canStart = false,
++    this.late = false,
++    this.declaration,
++    this.reason,
++  });
++
++  /// El ejercicio (el año gravable).
++  final int year;
++
++  /// Definitiva o estimada.
++  final IslrReturnForm form;
++
++  /// Si el core deja iniciarla (o retomarla) ahora.
++  final bool canStart;
++
++  /// Si presentarla seria extemporaneo.
++  final bool late;
++
++  /// La declaracion ya presentada de este ejercicio, o `null`.
++  final VatDeclaration? declaration;
++
++  /// Por que no se puede iniciar (texto del core), si no se puede.
++  final String? reason;
++}
++
++/// Una casilla de la planilla: su numero, lo que dice y su valor. El core
++/// manda cuales se escriben ([editable]) y calcula las demas.
++class IslrReturnCasilla {
++  /// Crea la casilla.
++  const IslrReturnCasilla({
++    required this.number,
++    required this.label,
++    required this.valueCents,
++    this.editable = false,
++    this.help,
++  });
++
++  /// El numero de casilla de la planilla (`101`).
++  final String number;
++
++  /// Lo que dice la casilla.
++  final String label;
++
++  /// Su valor, en centimos de bolivar.
++  final int valueCents;
++
++  /// Si el contribuyente la escribe (si no, la calcula el core).
++  final bool editable;
++
++  /// Una ayuda corta bajo el campo, si el core manda alguna.
++  final String? help;
++}
++
++/// Un apartado de la planilla (`B. Desgravamenes`) y sus casillas, en el
++/// orden en que el core las manda.
++class IslrReturnSection {
++  /// Crea el apartado.
++  const IslrReturnSection({
++    required this.id,
++    required this.title,
++    required this.casillas,
++  });
++
++  /// El id del apartado.
++  final String id;
++
++  /// Su titulo.
++  final String title;
++
++  /// Sus casillas.
++  final List<IslrReturnCasilla> casillas;
++}
++
++/// El borrador de una declaracion de renta, tal como lo calcula el core.
++///
++/// Cada vez que se guardan las casillas escritas el core devuelve el
++/// borrador entero con todo recalculado: la app nunca suma ni aplica tarifas.
++class IslrReturnDraft {
++  /// Crea el borrador.
++  const IslrReturnDraft({
++    required this.id,
++    required this.year,
++    required this.form,
++    required this.sections,
++    required this.payableCents,
++    required this.creditCents,
++    this.canRegister = false,
++    this.reason,
++    this.declaration,
++  });
++
++  /// Id del borrador en el core.
++  final String id;
++
++  /// El ejercicio.
++  final int year;
++
++  /// Definitiva o estimada.
++  final IslrReturnForm form;
++
++  /// Los apartados de la planilla.
++  final List<IslrReturnSection> sections;
++
++  /// El impuesto a pagar, en centimos.
++  final int payableCents;
++
++  /// El credito del ejercicio (si pago de mas), en centimos.
++  final int creditCents;
++
++  /// Si el core deja presentarla con estas cifras.
++  final bool canRegister;
++
++  /// Por que no se puede presentar (texto del core), si no se puede.
++  final String? reason;
++
++  /// La declaracion recien presentada desde este borrador, o `null`.
++  final VatDeclaration? declaration;
++
++  /// Las casillas que se escriben, por numero.
++  Map<String, IslrReturnCasilla> get editableCasillas => {
++    for (final section in sections)
++      for (final casilla in section.casillas)
++        if (casilla.editable) casilla.number: casilla,
++  };
++
++  /// Este mismo borrador, ya presentado como [declaration].
++  IslrReturnDraft registeredAs(VatDeclaration declaration) => IslrReturnDraft(
++    id: id,
++    year: year,
++    form: form,
++    sections: sections,
++    payableCents: payableCents,
++    creditCents: creditCents,
++    declaration: declaration,
++  );
++}
+diff --git a/lib/features/invoicing/domain/vat_declaration_logic.dart b/lib/features/invoicing/domain/vat_declaration_logic.dart
+index d8436a9..d9bdcab 100644
+--- a/lib/features/invoicing/domain/vat_declaration_logic.dart
++++ b/lib/features/invoicing/domain/vat_declaration_logic.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ 
+ /// El texto que firma el telefono al presentar la declaracion de IVA, tal
+@@ -205,3 +206,46 @@ List<String> dppPeriods(DateTime now, {int count = 6}) => [
+       return '${month.year}${month.month.toString().padLeft(2, '0')}';
+     }(),
+ ];
++
++/// El texto que firma el telefono al presentar la renta (ISLR), tal cual lo
++/// arma el core (UTF-8, sin salto final):
++///
++/// ```text
++/// DECLARACION_ISLR
++/// forma=<DEFINITIVA|ESTIMADA>
++/// ejercicio=<año>
++/// declaracion=<id del borrador>
++/// total=<a pagar en centimos>
++/// llave=<Idempotency-Key>
++/// ```
++///
++/// Lleva el total: lo firmado es lo que se vio; si las cifras cambiaron en
++/// el core, este rechaza.
++String islrReturnSigningIntent({
++  required IslrReturnForm form,
++  required int year,
++  required String draftId,
++  required int totalCents,
++  required String idempotencyKey,
++}) => [
++  'DECLARACION_ISLR',
++  'forma=${form.code}',
++  'ejercicio=$year',
++  'declaracion=$draftId',
++  'total=$totalCents',
++  'llave=$idempotencyKey',
++].join('\n');
++
++/// El texto para el contribuyente de un fallo con la declaracion de renta.
++/// Los codigos que no son de la renta salen como en
++/// [vatDeclarationFailureMessage].
++String islrReturnFailureMessage(Failure failure) => switch (failure.code) {
++  'EJERCICIO_NO_DECLARABLE' => 'Ese ejercicio todavía no se puede declarar.',
++  'DECLARACION_INCOMPLETA' =>
++    'Faltan datos en la declaración. Revisa las casillas y calcula de nuevo.',
++  'MONTO_DESACTUALIZADO' =>
++    'Las cifras cambiaron. Calcula de nuevo y revisa el impuesto.',
++  'DECLARACION_YA_PRESENTADA' =>
++    'Ese ejercicio ya tiene la declaración presentada.',
++  _ => vatDeclarationFailureMessage(failure),
++};
+diff --git a/lib/features/invoicing/presentation/islr_return_notifier.dart b/lib/features/invoicing/presentation/islr_return_notifier.dart
+new file mode 100644
+index 0000000..dc76d33
+--- /dev/null
++++ b/lib/features/invoicing/presentation/islr_return_notifier.dart
+@@ -0,0 +1,169 @@
++import 'package:riverpod_annotation/riverpod_annotation.dart';
++import 'package:seniat/core/device/signing_key_service.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
++import 'package:seniat/features/invoicing/domain/note_logic.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++
++part 'islr_return_notifier.g.dart';
++
++/// Desactiva el reintento automatico de Riverpod.
++Duration? _noAutoRetry(int retryCount, Object error) => null;
++
++/// Las declaraciones de renta (ISLR) que el core ofrece. `null` si todavia no
++/// publica el servicio.
++@Riverpod(retry: _noAutoRetry)
++Future<List<IslrReturnOption>?> islrReturnOptions(Ref ref) async {
++  requireInvoicingAccount(ref);
++  return switch (await ref
++      .watch(declarationsRepositoryProvider)
++      .islrReturnOptions()) {
++    Success(:final value) => value,
++    Error(:final failure) => throw FailureException(failure),
++  };
++}
++
++/// Si el core ofrece la declaracion de renta: responde y hay algo que
++/// declarar. Un fallo cuenta como que no: es solo para mostrar u ocultar el
++/// acceso.
++@Riverpod(retry: _noAutoRetry)
++Future<bool> islrReturnAvailable(Ref ref) async {
++  try {
++    final options = await ref.watch(islrReturnOptionsProvider.future);
++    return options != null && options.isNotEmpty;
++  } on Object {
++    return false;
++  }
++}
++
++/// El borrador de la declaracion de renta de un ejercicio y forma: al
++/// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++/// y devuelve todo recalculado; [present] firma y presenta.
++@Riverpod(retry: _noAutoRetry)
++class IslrReturnNotifier extends _$IslrReturnNotifier {
++  /// Una llave por solicitud (cifras): un reintento tras un fallo la reusa y
++  /// otra cifra estrena otra.
++  String? _idempotencyKey;
++  String? _keyScope;
++
++  @override
++  Future<IslrReturnDraft> build(int year, IslrReturnForm form) async {
++    requireInvoicingAccount(ref);
++    return switch (await ref
++        .watch(declarationsRepositoryProvider)
++        .startIslrReturn(year: year, form: form)) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(
++        _withMessage(failure, islrReturnFailureMessage(failure)),
++      ),
++    };
++  }
++
++  /// Pide la biometria del sistema antes de firmar.
++  Future<String?> confirmBiometrics() => confirmBiometricsBeforeSigning(
++    ref,
++    reason: 'Confirma que eres tú para firmar la declaración de renta',
++  );
++
++  /// Guarda las casillas escritas ([valuesCents], `numero → centimos`) y deja
++  /// en el estado el borrador recalculado por el core. Devuelve el texto del
++  /// fallo, o `null` si salio bien.
++  Future<String?> save(Map<String, int> valuesCents) async {
++    final current = state.value;
++    if (current == null) return null;
++    final result = await ref
++        .read(declarationsRepositoryProvider)
++        .saveIslrReturn(draftId: current.id, valuesCents: valuesCents);
++    switch (result) {
++      case Success(:final value):
++        state = AsyncData(value);
++        return null;
++      case Error(:final failure):
++        return islrReturnFailureMessage(failure);
++    }
++  }
++
++  /// Firma y presenta el borrador con el total [totalCents] que se vio. Con
++  /// la llave del telefono se firma `islrReturnSigningIntent`; si no,
++  /// autoriza la clave [key], que no se guarda.
++  ///
++  /// Al presentarse deja la declaracion en el estado y devuelve
++  /// `SignAccepted`. Si las cifras cambiaron o ya estaba presentada,
++  /// recarga.
++  Future<SignResult> present({
++    required int totalCents,
++    required String key,
++  }) async {
++    final draft = state.value;
++    if (draft == null) return const SignFailed('No hay declaración abierta.');
++    final scope = '${draft.id}|$totalCents';
++    if (_keyScope != scope) _idempotencyKey = null;
++    _keyScope = scope;
++    final usedKey = _idempotencyKey ??= newIdempotencyKey();
++    final ConversionAuthorization authorization;
++    switch (await conversionAuthorization(
++      ref,
++      key: key,
++      fingerprint: islrReturnSigningIntent(
++        form: form,
++        year: year,
++        draftId: draft.id,
++        totalCents: totalCents,
++        idempotencyKey: usedKey,
++      ),
++      reconfirmReason:
++          'Confirma que eres tú para firmar la declaración de renta',
++      prompt: const SigningKeyPrompt(
++        title: 'Firmar la declaración de renta',
++        subtitle: 'Confirma que eres tú con tu huella o tu rostro',
++      ),
++    )) {
++      case Success(:final value):
++        authorization = value;
++      case Error(:final failure):
++        return SignFailed(failure.message);
++    }
++    final result = await ref
++        .read(declarationsRepositoryProvider)
++        .presentIslrReturn(
++          draftId: draft.id,
++          totalCents: totalCents,
++          authorization: authorization,
++          idempotencyKey: usedKey,
++        );
++    switch (result) {
++      case Success(:final value):
++        _idempotencyKey = null;
++        _keyScope = null;
++        state = AsyncData(draft.registeredAs(value));
++        ref.invalidate(islrReturnOptionsProvider);
++        return const SignAccepted();
++      case Error(:final failure):
++        onSigningFailure(ref, failure);
++        if (failure.code == 'DECLARACION_YA_PRESENTADA' ||
++            failure.code == 'MONTO_DESACTUALIZADO') {
++          ref.invalidateSelf();
++        }
++        final detail = signingErrorDetail(failure.cause);
++        return switch (failure.code) {
++          'PIN_INVALIDO' => SignWrongKey(
++            message: failure.message,
++            attemptsLeft: detail?.attemptsLeft,
++          ),
++          'PIN_BLOQUEADO' => SignLocked(
++            message: failure.message,
++            until: detail?.lockedUntil,
++          ),
++          _ => SignFailed(islrReturnFailureMessage(failure)),
++        };
++    }
++  }
++}
++
++Failure _withMessage(Failure failure, String message) =>
++    ValidationFailure(message: message, code: failure.code);
+diff --git a/lib/features/invoicing/presentation/islr_return_notifier.g.dart b/lib/features/invoicing/presentation/islr_return_notifier.g.dart
+new file mode 100644
+index 0000000..a5835e9
+--- /dev/null
++++ b/lib/features/invoicing/presentation/islr_return_notifier.g.dart
+@@ -0,0 +1,216 @@
++// GENERATED CODE - DO NOT MODIFY BY HAND
++
++part of 'islr_return_notifier.dart';
++
++// **************************************************************************
++// RiverpodGenerator
++// **************************************************************************
++
++// GENERATED CODE - DO NOT MODIFY BY HAND
++// ignore_for_file: type=lint, type=warning
++/// Las declaraciones de renta (ISLR) que el core ofrece. `null` si todavia no
++/// publica el servicio.
++
++@ProviderFor(islrReturnOptions)
++final islrReturnOptionsProvider = IslrReturnOptionsProvider._();
++
++/// Las declaraciones de renta (ISLR) que el core ofrece. `null` si todavia no
++/// publica el servicio.
++
++final class IslrReturnOptionsProvider
++    extends
++        $FunctionalProvider<
++          AsyncValue<List<IslrReturnOption>?>,
++          List<IslrReturnOption>?,
++          FutureOr<List<IslrReturnOption>?>
++        >
++    with
++        $FutureModifier<List<IslrReturnOption>?>,
++        $FutureProvider<List<IslrReturnOption>?> {
++  /// Las declaraciones de renta (ISLR) que el core ofrece. `null` si todavia no
++  /// publica el servicio.
++  IslrReturnOptionsProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: _noAutoRetry,
++        name: r'islrReturnOptionsProvider',
++        isAutoDispose: true,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrReturnOptionsHash();
++
++  @$internal
++  @override
++  $FutureProviderElement<List<IslrReturnOption>?> $createElement(
++    $ProviderPointer pointer,
++  ) => $FutureProviderElement(pointer);
++
++  @override
++  FutureOr<List<IslrReturnOption>?> create(Ref ref) {
++    return islrReturnOptions(ref);
++  }
++}
++
++String _$islrReturnOptionsHash() => r'54465813fe277ac2a95a2c120effab19c6cd66dd';
++
++/// Si el core ofrece la declaracion de renta: responde y hay algo que
++/// declarar. Un fallo cuenta como que no: es solo para mostrar u ocultar el
++/// acceso.
++
++@ProviderFor(islrReturnAvailable)
++final islrReturnAvailableProvider = IslrReturnAvailableProvider._();
++
++/// Si el core ofrece la declaracion de renta: responde y hay algo que
++/// declarar. Un fallo cuenta como que no: es solo para mostrar u ocultar el
++/// acceso.
++
++final class IslrReturnAvailableProvider
++    extends $FunctionalProvider<AsyncValue<bool>, bool, FutureOr<bool>>
++    with $FutureModifier<bool>, $FutureProvider<bool> {
++  /// Si el core ofrece la declaracion de renta: responde y hay algo que
++  /// declarar. Un fallo cuenta como que no: es solo para mostrar u ocultar el
++  /// acceso.
++  IslrReturnAvailableProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: _noAutoRetry,
++        name: r'islrReturnAvailableProvider',
++        isAutoDispose: true,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrReturnAvailableHash();
++
++  @$internal
++  @override
++  $FutureProviderElement<bool> $createElement($ProviderPointer pointer) =>
++      $FutureProviderElement(pointer);
++
++  @override
++  FutureOr<bool> create(Ref ref) {
++    return islrReturnAvailable(ref);
++  }
++}
++
++String _$islrReturnAvailableHash() =>
++    r'e7a0a293fab0354101294d249bbc03e6c6a16e71';
++
++/// El borrador de la declaracion de renta de un ejercicio y forma: al
++/// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++/// y devuelve todo recalculado; [present] firma y presenta.
++
++@ProviderFor(IslrReturnNotifier)
++final islrReturnProvider = IslrReturnNotifierFamily._();
++
++/// El borrador de la declaracion de renta de un ejercicio y forma: al
++/// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++/// y devuelve todo recalculado; [present] firma y presenta.
++final class IslrReturnNotifierProvider
++    extends $AsyncNotifierProvider<IslrReturnNotifier, IslrReturnDraft> {
++  /// El borrador de la declaracion de renta de un ejercicio y forma: al
++  /// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++  /// y devuelve todo recalculado; [present] firma y presenta.
++  IslrReturnNotifierProvider._({
++    required IslrReturnNotifierFamily super.from,
++    required (int, IslrReturnForm) super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'islrReturnProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrReturnNotifierHash();
++
++  @override
++  String toString() {
++    return r'islrReturnProvider'
++        ''
++        '$argument';
++  }
++
++  @$internal
++  @override
++  IslrReturnNotifier create() => IslrReturnNotifier();
++
++  @override
++  bool operator ==(Object other) {
++    return other is IslrReturnNotifierProvider && other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$islrReturnNotifierHash() =>
++    r'bd9047226d25c6bad5a4d0846a627d3c37af7087';
++
++/// El borrador de la declaracion de renta de un ejercicio y forma: al
++/// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++/// y devuelve todo recalculado; [present] firma y presenta.
++
++final class IslrReturnNotifierFamily extends $Family
++    with
++        $ClassFamilyOverride<
++          IslrReturnNotifier,
++          AsyncValue<IslrReturnDraft>,
++          IslrReturnDraft,
++          FutureOr<IslrReturnDraft>,
++          (int, IslrReturnForm)
++        > {
++  IslrReturnNotifierFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'islrReturnProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// El borrador de la declaracion de renta de un ejercicio y forma: al
++  /// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++  /// y devuelve todo recalculado; [present] firma y presenta.
++
++  IslrReturnNotifierProvider call(int year, IslrReturnForm form) =>
++      IslrReturnNotifierProvider._(argument: (year, form), from: this);
++
++  @override
++  String toString() => r'islrReturnProvider';
++}
++
++/// El borrador de la declaracion de renta de un ejercicio y forma: al
++/// abrirse inicia (o retoma) en el core; [save] manda las casillas escritas
++/// y devuelve todo recalculado; [present] firma y presenta.
++
++abstract class _$IslrReturnNotifier extends $AsyncNotifier<IslrReturnDraft> {
++  late final _$args = ref.$arg as (int, IslrReturnForm);
++  int get year => _$args.$1;
++  IslrReturnForm get form => _$args.$2;
++
++  FutureOr<IslrReturnDraft> build(int year, IslrReturnForm form);
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref = this.ref as $Ref<AsyncValue<IslrReturnDraft>, IslrReturnDraft>;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<AsyncValue<IslrReturnDraft>, IslrReturnDraft>,
++              AsyncValue<IslrReturnDraft>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, () => build(_$args.$1, _$args.$2));
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_screen.dart
+index 298e8b9..4390af5 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_screen.dart
+@@ -69,6 +69,7 @@ class InvoicingScreen extends ConsumerWidget {
+     this.onWithholdings,
+     this.onDispatches,
+     this.onDpp,
++    this.onIslrReturn,
+     this.now = DateTime.now,
+   });
+ 
+@@ -115,6 +116,10 @@ class InvoicingScreen extends ConsumerWidget {
+   /// router lo pasa solo si el core ofrece la declaracion.
+   final VoidCallback? onDpp;
+ 
++  /// «Renta (ISLR)»: declaracion definitiva y estimada. Sin callback, el
++  /// acceso no se dibuja: el router lo pasa solo si el core la ofrece.
++  final VoidCallback? onIslrReturn;
++
+   /// El reloj: decide cual es «el mes en curso». Los tests lo fijan.
+   final DateTime Function() now;
+ 
+@@ -320,6 +325,12 @@ class InvoicingScreen extends ConsumerWidget {
+                 title: 'Aporte DPP',
+                 onTap: onDpp,
+               ),
++            if (onIslrReturn != null)
++              QuickAccessItem(
++                icon: LucideIcons.fileText,
++                title: 'Renta (ISLR)',
++                onTap: onIslrReturn,
++              ),
+           ],
+         ),
+         const SizedBox(height: AppSpacing.xl),
+diff --git a/lib/features/invoicing/presentation/screens/islr_return_form_screen.dart b/lib/features/invoicing/presentation/screens/islr_return_form_screen.dart
+new file mode 100644
+index 0000000..70209fb
+--- /dev/null
++++ b/lib/features/invoicing/presentation/screens/islr_return_form_screen.dart
+@@ -0,0 +1,268 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/async/single_flight.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/empty_state_view.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/islr_return_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/withholding_screen.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/sign_sheet.dart';
++
++/// La planilla de renta de un ejercicio y forma: los apartados y casillas
++/// que manda el core. Las casillas que se escriben son campos de monto; las
++/// demas, filas de solo lectura. «Calcular» manda lo escrito y el core
++/// devuelve todo recalculado; «Presentar la declaración» firma con la hoja
++/// compartida ([SignSheet]) y solo se habilita con lo ya calculado.
++///
++/// La app no suma, no aplica tarifas ni decide que casilla va: el core manda
++/// la planilla entera y la recalcula. No navega: [onBack] vuelve.
++class IslrReturnFormScreen extends ConsumerStatefulWidget {
++  /// Crea la pantalla del ejercicio [year] y la forma [form].
++  const IslrReturnFormScreen({
++    required this.year,
++    required this.form,
++    super.key,
++    this.onBack,
++  });
++
++  /// El ejercicio.
++  final int year;
++
++  /// Definitiva o estimada.
++  final IslrReturnForm form;
++
++  /// Que hacer al volver. Sin callback, no se dibuja el boton.
++  final VoidCallback? onBack;
++
++  @override
++  ConsumerState<IslrReturnFormScreen> createState() =>
++      _IslrReturnFormScreenState();
++}
++
++class _IslrReturnFormScreenState extends ConsumerState<IslrReturnFormScreen> {
++  /// Evita abrir dos hojas de firma o dos calculos con un doble toque.
++  final SingleFlight _signing = SingleFlight();
++  final SingleFlight _saving = SingleFlight();
++
++  /// Un controlador por casilla que se escribe.
++  final Map<String, TextEditingController> _controllers = {};
++
++  /// Los centimos escritos, por casilla.
++  final Map<String, int> _values = {};
++
++  /// Si se escribio algo desde el ultimo calculo.
++  bool _dirty = false;
++
++  /// El fallo del ultimo calculo, si lo hubo.
++  String? _error;
++
++  @override
++  void dispose() {
++    for (final controller in _controllers.values) {
++      controller.dispose();
++    }
++    super.dispose();
++  }
++
++  /// Crea los controladores que falten con los valores del borrador.
++  void _sync(IslrReturnDraft draft) {
++    for (final casilla in draft.editableCasillas.values) {
++      _controllers.putIfAbsent(casilla.number, () {
++        _values[casilla.number] = casilla.valueCents;
++        return TextEditingController(text: textOfCents(casilla.valueCents));
++      });
++    }
++  }
++
++  Future<void> _calculate(IslrReturnNotifier notifier) async {
++    final error = await notifier.save(Map.of(_values));
++    if (!mounted) return;
++    setState(() {
++      _error = error;
++      if (error == null) _dirty = false;
++    });
++  }
++
++  Future<void> _present(
++    IslrReturnNotifier notifier,
++    IslrReturnDraft draft,
++  ) async {
++    final device = await settleHasDeviceCertificate(
++      ref.read(hasDeviceCertificateProvider.future),
++    );
++    if (!mounted) return;
++    await SignSheet.show(
++      context,
++      requiresKey: !device,
++      title: 'Firmar la declaración de renta',
++      rows: [
++        ('Declaración', 'Renta ${draft.form.label.toLowerCase()}'),
++        ('Ejercicio', '${draft.year}'),
++        ('Impuesto a pagar', formatCents(draft.payableCents)),
++      ],
++      onBiometrics: notifier.confirmBiometrics,
++      onSign: (key) =>
++          notifier.present(totalCents: draft.payableCents, key: key),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final provider = islrReturnProvider(widget.year, widget.form);
++    final async = ref.watch(provider);
++    final notifier = ref.read(provider.notifier);
++    return withholdingFrame(
++      onBack: widget.onBack,
++      processName: 'Renta (ISLR)',
++      title: 'Renta ${widget.form.label.toLowerCase()} ${widget.year}',
++      subtitle: 'Planilla de declaración del ISLR',
++      children: switch (async) {
++        AsyncData(:final value) => _body(value, notifier),
++        AsyncError(:final error) => [
++          EmptyStateView(
++            icon: LucideIcons.cloudOff,
++            iconColor: AppColors.error,
++            title: 'No pudimos abrir la declaración',
++            message: failureOf(error).message,
++          ),
++          AppButton.primary(
++            key: const Key('islr_form_retry'),
++            label: 'Reintentar',
++            onPressed: () => ref.invalidate(provider),
++          ),
++        ],
++        _ => const [
++          Center(
++            key: Key('islr_form_loading'),
++            child: CircularProgressIndicator(),
++          ),
++        ],
++      },
++    );
++  }
++
++  List<Widget> _body(IslrReturnDraft draft, IslrReturnNotifier notifier) {
++    final declaration = draft.declaration;
++    if (declaration != null) {
++      return [
++        const InfoBanner.success(
++          key: Key('islr_presented'),
++          title: 'Declaración presentada',
++          message: 'La firmamos con tu certificado y quedó registrada.',
++        ),
++        NoteFacts(
++          key: const Key('islr_facts'),
++          [
++            ('Estado', declaration.status.label),
++            if (declaration.formNumber case final number?)
++              ('Planilla Nº', number),
++            ('Presentada', formatShortDate(declaration.submittedAt)),
++            ('Impuesto a pagar', formatCents(declaration.amountCents)),
++          ],
++          strongLast: true,
++        ),
++      ];
++    }
++    _sync(draft);
++    return [
++      for (final section in draft.sections) ..._section(section),
++      NoteFacts(
++        key: const Key('islr_totals'),
++        [
++          if (draft.creditCents > 0)
++            ('Crédito del ejercicio', formatCents(draft.creditCents)),
++          ('Impuesto a pagar', formatCents(draft.payableCents)),
++        ],
++        strongLast: true,
++      ),
++      if (_error != null)
++        InfoBanner.error(
++          key: const Key('islr_error'),
++          title: 'No pudimos calcular',
++          message: _error,
++        ),
++      if (_dirty)
++        const InfoBanner.info(
++          key: Key('islr_dirty'),
++          title: 'Hay cambios sin calcular',
++          message: 'Calcula de nuevo para ver el impuesto con tus cifras.',
++        )
++      else if (draft.reason case final reason? when !draft.canRegister)
++        InfoBanner.info(
++          key: const Key('islr_reason'),
++          title: 'Todavía no se puede presentar',
++          message: reason,
++        ),
++      AppButton.secondary(
++        key: const Key('islr_calculate'),
++        label: 'Calcular',
++        icon: LucideIcons.fileText,
++        onPressed: _dirty
++            ? () => unawaited(_saving.run(() => _calculate(notifier)))
++            : null,
++      ),
++      AppButton.primary(
++        key: const Key('islr_present'),
++        label: 'Presentar la declaración',
++        icon: LucideIcons.shieldCheck,
++        onPressed: !_dirty && draft.canRegister
++            ? () => unawaited(_signing.run(() => _present(notifier, draft)))
++            : null,
++      ),
++    ];
++  }
++
++  List<Widget> _section(IslrReturnSection section) {
++    final widgets = <Widget>[
++      Text(
++        section.title,
++        key: Key('islr_section_${section.id}'),
++        style: AppTypography.sectionTitle,
++      ),
++    ];
++    var readOnly = <(String, String)>[];
++    void flush() {
++      if (readOnly.isEmpty) return;
++      widgets.add(NoteFacts(readOnly));
++      readOnly = [];
++    }
++
++    for (final casilla in section.casillas) {
++      if (casilla.editable) {
++        flush();
++        widgets.add(
++          ContingencyMoneyField(
++            key: Key('islr_casilla_${casilla.number}'),
++            label: '${casilla.number}. ${casilla.label}',
++            helperText: casilla.help,
++            controller: _controllers[casilla.number]!,
++            onChanged: (cents) => setState(() {
++              _values[casilla.number] = cents;
++              _dirty = true;
++              _error = null;
++            }),
++          ),
++        );
++      } else {
++        readOnly.add((
++          '${casilla.number}. ${casilla.label}',
++          formatCents(casilla.valueCents),
++        ));
++      }
++    }
++    flush();
++    return widgets;
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/islr_return_screen.dart b/lib/features/invoicing/presentation/screens/islr_return_screen.dart
+new file mode 100644
+index 0000000..87566e1
+--- /dev/null
++++ b/lib/features/invoicing/presentation/screens/islr_return_screen.dart
+@@ -0,0 +1,134 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/empty_state_view.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
++import 'package:seniat/features/invoicing/presentation/islr_return_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/withholding_screen.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++
++/// Renta (ISLR): las declaraciones que el core ofrece, por ejercicio y forma
++/// (definitiva o estimada). Cada una se inicia o se retoma ([onOpen]) o, si ya
++/// se presento, muestra su planilla y su estado.
++///
++/// La app no decide que ejercicio se declara ni cuando: lo dice el core. Sin
++/// servicio lo explica en vez de ofrecer nada.
++///
++/// No navega: [onBack] vuelve y [onOpen] abre el borrador de una opcion.
++class IslrReturnScreen extends ConsumerWidget {
++  /// Crea la pantalla.
++  const IslrReturnScreen({super.key, this.onBack, this.onOpen});
++
++  /// Que hacer al volver. Sin callback, no se dibuja el boton.
++  final VoidCallback? onBack;
++
++  /// Que hacer al abrir la declaracion de un ejercicio y forma.
++  final void Function(int year, IslrReturnForm form)? onOpen;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final async = ref.watch(islrReturnOptionsProvider);
++    return withholdingFrame(
++      onBack: onBack,
++      processName: 'Renta (ISLR)',
++      title: 'Renta (ISLR)',
++      subtitle: 'Declaración definitiva y estimada',
++      children: switch (async) {
++        AsyncData(:final value) when value != null && value.isNotEmpty => [
++          for (final option in value)
++            _OptionCard(option: option, onOpen: onOpen),
++        ],
++        AsyncData() => const [
++          EmptyStateView(
++            key: Key('islr_unavailable'),
++            icon: LucideIcons.cloudOff,
++            iconColor: AppColors.neutral500,
++            title: 'Nada que declarar por ahora',
++            message: 'El SENIAT todavía no te ofrece una declaración de renta.',
++          ),
++        ],
++        AsyncError(:final error) => [
++          EmptyStateView(
++            icon: LucideIcons.cloudOff,
++            iconColor: AppColors.error,
++            title: 'No pudimos cargar tus declaraciones',
++            message: failureOf(error).message,
++          ),
++          AppButton.primary(
++            key: const Key('islr_retry'),
++            label: 'Reintentar',
++            onPressed: () => ref.invalidate(islrReturnOptionsProvider),
++          ),
++        ],
++        _ => const [
++          Center(
++            key: Key('islr_loading'),
++            child: CircularProgressIndicator(),
++          ),
++        ],
++      },
++    );
++  }
++}
++
++class _OptionCard extends StatelessWidget {
++  const _OptionCard({required this.option, required this.onOpen});
++
++  final IslrReturnOption option;
++  final void Function(int year, IslrReturnForm form)? onOpen;
++
++  @override
++  Widget build(BuildContext context) {
++    final declaration = option.declaration;
++    return AppCard(
++      key: Key('islr_option_${option.year}_${option.form.code}'),
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        spacing: AppSpacing.sm,
++        children: [
++          Text(
++            'Declaración ${option.form.label.toLowerCase()} · ${option.year}',
++            style: AppTypography.cardTitle,
++          ),
++          if (declaration != null)
++            NoteFacts([
++              ('Estado', declaration.status.label),
++              if (declaration.formNumber case final number?)
++                ('Planilla Nº', number),
++              ('Presentada', formatShortDate(declaration.submittedAt)),
++              ('Impuesto a pagar', formatCents(declaration.amountCents)),
++            ])
++          else if (option.canStart) ...[
++            if (option.late)
++              const InfoBanner.warning(
++                title: 'Declaración extemporánea',
++                message:
++                    'El plazo ya pasó. El SENIAT la registra como '
++                    'extemporánea.',
++              ),
++            AppButton.primary(
++              key: Key('islr_start_${option.year}_${option.form.code}'),
++              label: 'Iniciar o continuar',
++              onPressed: onOpen == null
++                  ? null
++                  : () => onOpen!(option.year, option.form),
++            ),
++          ] else
++            Text(
++              option.reason ?? 'Todavía no se puede declarar.',
++              key: Key('islr_reason_${option.year}_${option.form.code}'),
++              style: AppTypography.dataLabel,
++            ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/test/features/invoicing/declarations_test_support.dart b/test/features/invoicing/declarations_test_support.dart
+index 5da71eb..b9bdb8a 100644
+--- a/test/features/invoicing/declarations_test_support.dart
++++ b/test/features/invoicing/declarations_test_support.dart
+@@ -2,6 +2,7 @@ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+@@ -16,6 +17,15 @@ class FakeDeclarations implements DeclarationsRepository {
+   /// Lo que responde la consulta de la forma 35.
+   WithholdingDeclarationState? currentWithholdings;
+ 
++  /// Lo que responde la consulta de las opciones de renta.
++  List<IslrReturnOption>? islrOptions;
++
++  /// Lo que responde iniciar la renta (la primera se repite).
++  final List<Result<IslrReturnDraft>> islrDrafts = [];
++
++  /// Lo que responde guardar la renta, una por llamada.
++  final List<Result<IslrReturnDraft>> islrSaves = [];
++
+   /// Lo que responde la consulta del DPP.
+   DppDeclarationState? currentDpp;
+ 
+@@ -53,6 +63,45 @@ class FakeDeclarations implements DeclarationsRepository {
+     return answers.removeAt(0);
+   }
+ 
++  @override
++  Future<Result<List<IslrReturnOption>?>> islrReturnOptions() async =>
++      Success(islrOptions);
++
++  @override
++  Future<Result<IslrReturnDraft>> startIslrReturn({
++    required int year,
++    required IslrReturnForm form,
++  }) async {
++    calls.add({'start': true, 'year': year, 'form': form});
++    return islrDrafts.first;
++  }
++
++  @override
++  Future<Result<IslrReturnDraft>> saveIslrReturn({
++    required String draftId,
++    required Map<String, int> valuesCents,
++  }) async {
++    calls.add({'save': true, 'draftId': draftId, 'values': valuesCents});
++    return islrSaves.removeAt(0);
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentIslrReturn({
++    required String draftId,
++    required int totalCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'present': true,
++      'draftId': draftId,
++      'totalCents': totalCents,
++      'authorization': authorization,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++
+   @override
+   Future<Result<DppDeclarationState?>> dpp(String period) async =>
+       Success(currentDpp);
+diff --git a/test/features/invoicing/islr_return_test.dart b/test/features/invoicing/islr_return_test.dart
+new file mode 100644
+index 0000000..158682a
+--- /dev/null
++++ b/test/features/invoicing/islr_return_test.dart
+@@ -0,0 +1,620 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/features/invoicing/data/declarations_api.dart';
++import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_return.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/islr_return_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/islr_return_form_screen.dart';
++import 'package:seniat/features/invoicing/presentation/screens/islr_return_screen.dart';
++
++import '../../support/fake_signing_key_service.dart';
++import 'declarations_test_support.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++final _declaration = VatDeclaration(
++  id: 'g-1',
++  period: '2025',
++  status: VatDeclarationStatus.pendingPayment,
++  amountCents: 4714500,
++  submittedAt: DateTime(2026, 12, 19),
++  formNumber: '99025-2025-000001',
++);
++
++IslrReturnDraft _draft({
++  int income = 0,
++  int payable = 0,
++  bool canRegister = false,
++  String? reason,
++}) => IslrReturnDraft(
++  id: 'b-1',
++  year: 2025,
++  form: IslrReturnForm.definitive,
++  sections: [
++    IslrReturnSection(
++      id: 'A',
++      title: 'A. Enriquecimiento',
++      casillas: [
++        IslrReturnCasilla(
++          number: '101',
++          label: 'Enriquecimiento neto territorial',
++          valueCents: income,
++          editable: true,
++        ),
++        IslrReturnCasilla(
++          number: '104',
++          label: 'Enriquecimiento gravable',
++          valueCents: income,
++        ),
++      ],
++    ),
++  ],
++  payableCents: payable,
++  creditCents: 0,
++  canRegister: canRegister,
++  reason: reason,
++);
++
++const _account = InvoicingAccount(taxId: 'V123456789', name: 'MARIANA SALAS');
++
++void main() {
++  group('la intencion que se firma', () {
++    test('lleva forma, ejercicio, borrador, total y llave', () {
++      expect(
++        islrReturnSigningIntent(
++          form: IslrReturnForm.estimated,
++          year: 2026,
++          draftId: 'b-1',
++          totalCents: 4714500,
++          idempotencyKey: 'k-1',
++        ),
++        'DECLARACION_ISLR\nforma=ESTIMADA\nejercicio=2026\ndeclaracion=b-1\n'
++        'total=4714500\nllave=k-1',
++      );
++    });
++  });
++
++  group('los fallos de la renta', () {
++    String message(String code) => islrReturnFailureMessage(
++      ValidationFailure(message: 'del core', code: code),
++    );
++
++    test('los de la renta se explican', () {
++      expect(message('EJERCICIO_NO_DECLARABLE'), contains('todavía no'));
++      expect(message('DECLARACION_INCOMPLETA'), contains('Faltan datos'));
++      expect(message('MONTO_DESACTUALIZADO'), contains('Calcula de nuevo'));
++      expect(message('DECLARACION_YA_PRESENTADA'), contains('ya tiene'));
++    });
++
++    test('el resto cae en los del IVA', () {
++      expect(message('CERTIFICADO_REQUERIDO'), contains('certificado'));
++      expect(message('OTRO'), 'del core');
++    });
++  });
++
++  group('VatDeclarationDto renta', () {
++    test('lee las opciones y se salta las formas que no conoce', () {
++      final options = VatDeclarationDto.islrReturnOptions({
++        'opciones': [
++          {'ejercicio': 2025, 'forma': 'DEFINITIVA', 'puedeIniciar': true},
++          {'ejercicio': 2026, 'forma': 'NUEVA', 'puedeIniciar': true},
++          {
++            'ejercicio': 2026,
++            'forma': 'ESTIMADA',
++            'puedeIniciar': false,
++            'motivo': 'aun no',
++          },
++        ],
++      });
++
++      expect(options, hasLength(2));
++      expect(options.first.canStart, isTrue);
++      expect(options.last.form, IslrReturnForm.estimated);
++      expect(options.last.reason, 'aun no');
++    });
++
++    test('lee el borrador con sus casillas y totales', () {
++      final draft = VatDeclarationDto.islrReturnDraft({
++        'id': 'b-1',
++        'ejercicio': 2025,
++        'forma': 'DEFINITIVA',
++        'secciones': [
++          {
++            'id': 'A',
++            'titulo': 'A. Enriquecimiento',
++            'casillas': [
++              {
++                'numero': '101',
++                'etiqueta': 'Enriquecimiento',
++                'valor': 3000.5,
++                'editable': true,
++                'ayuda': 'hola',
++              },
++              {'numero': 104, 'etiqueta': 'Gravable', 'valor': 10},
++            ],
++          },
++        ],
++        'totalAPagar': 471.45,
++        'credito': 0,
++        'puedeRegistrar': true,
++      });
++
++      expect(draft.editableCasillas.keys, ['101']);
++      expect(draft.editableCasillas['101']!.valueCents, 300050);
++      expect(draft.editableCasillas['101']!.help, 'hola');
++      expect(draft.sections.single.casillas.last.number, '104');
++      expect(draft.payableCents, 47145);
++      expect(draft.canRegister, isTrue);
++    });
++  });
++
++  group('DeclarationsApi renta', () {
++    late _MockDio dio;
++    late DeclarationsApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = DeclarationsApi(dio);
++    });
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: DeclarationPaths.islr),
++    );
++
++    Map<String, dynamic> draftJson() => {
++      'id': 'b-1',
++      'ejercicio': 2025,
++      'forma': 'DEFINITIVA',
++      'secciones': <Object>[],
++      'totalAPagar': 0,
++      'credito': 0,
++    };
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: DeclarationPaths.islrOptions);
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(DeclarationPaths.islrOptions),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.islrReturnOptions();
++
++      expect((result as Success<List<IslrReturnOption>?>).value, isNull);
++    });
++
++    test('inicia con ejercicio y forma', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.islr,
++          data: any(named: 'data'),
++        ),
++      ).thenAnswer((_) async => ok(draftJson()));
++
++      final result = await api.startIslrReturn(
++        year: 2025,
++        form: IslrReturnForm.definitive,
++      );
++
++      expect((result as Success<IslrReturnDraft>).value.id, 'b-1');
++      final data = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.islr,
++          data: captureAny(named: 'data'),
++        ),
++      ).captured.single;
++      expect(data, {'ejercicio': 2025, 'forma': 'DEFINITIVA'});
++    });
++
++    test('guarda las casillas en bolivares', () async {
++      when(
++        () => dio.put<Map<String, dynamic>>(
++          DeclarationPaths.islrItems('b-1'),
++          data: any(named: 'data'),
++        ),
++      ).thenAnswer((_) async => ok(draftJson()));
++
++      await api.saveIslrReturn(
++        draftId: 'b-1',
++        valuesCents: {'101': 300050, '103': 0},
++      );
++
++      final data = verify(
++        () => dio.put<Map<String, dynamic>>(
++          DeclarationPaths.islrItems('b-1'),
++          data: captureAny(named: 'data'),
++        ),
++      ).captured.single;
++      expect(data, {
++        'items': {'101': 3000.5, '103': 0.0},
++      });
++    });
++
++    test('un id o una casilla raros no salen a la red', () async {
++      final badId = await api.saveIslrReturn(
++        draftId: '../x',
++        valuesCents: const {},
++      );
++      final badCasilla = await api.saveIslrReturn(
++        draftId: 'b-1',
++        valuesCents: {'1/2': 1},
++      );
++
++      expect(badId, isA<Error<IslrReturnDraft>>());
++      expect(badCasilla, isA<Error<IslrReturnDraft>>());
++      verifyNever(
++        () => dio.put<Map<String, dynamic>>(any(), data: any(named: 'data')),
++      );
++    });
++
++    test('presenta con el total, la clave y la llave', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.islrRegister('b-1'),
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer(
++        (_) async => ok({
++          'id': 'g-1',
++          'periodo': '2025',
++          'estado': 'PENDIENTE_PAGO',
++          'montoAPagar': 471.45,
++          'fechaPresentacion': '2026-12-19T10:00:00-04:00',
++        }),
++      );
++
++      final result = await api.presentIslrReturn(
++        draftId: 'b-1',
++        totalCents: 47145,
++        authorization: const ConversionAuthorization.key('Clave-123'),
++        idempotencyKey: 'k-1',
++      );
++
++      expect((result as Success<VatDeclaration>).value.id, 'g-1');
++      final captured = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.islrRegister('b-1'),
++          data: captureAny(named: 'data'),
++          options: captureAny(named: 'options'),
++        ),
++      ).captured;
++      expect(captured[0], {'totalAPagar': 471.45, 'pin': 'Clave-123'});
++      expect(
++        (captured[1] as Options).headers,
++        containsPair('Idempotency-Key', 'k-1'),
++      );
++    });
++  });
++
++  group('IslrReturnNotifier', () {
++    late FakeDeclarations repository;
++    late ProviderContainer container;
++
++    final provider = islrReturnProvider(2025, IslrReturnForm.definitive);
++
++    setUp(() {
++      repository = FakeDeclarations()
++        ..islrDrafts.add(Success(_draft(canRegister: true, payable: 100)));
++      container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      container.listen(provider, (_, _) {});
++    });
++
++    Future<SignResult> present({int cents = 100}) =>
++        container.read(provider.notifier).present(totalCents: cents, key: 'K');
++
++    test('abrir inicia la declaracion en el core', () async {
++      final draft = await container.read(provider.future);
++
++      expect(draft.id, 'b-1');
++      expect(repository.calls.single['start'], isTrue);
++      expect(repository.calls.single['year'], 2025);
++    });
++
++    test('guardar deja en el estado el borrador recalculado', () async {
++      await container.read(provider.future);
++      repository.islrSaves.add(Success(_draft(income: 500, payable: 7)));
++
++      final error = await container.read(provider.notifier).save({'101': 500});
++
++      expect(error, isNull);
++      expect(container.read(provider).value!.payableCents, 7);
++      expect(repository.calls.last['values'], {'101': 500});
++    });
++
++    test('un fallo al guardar devuelve su texto y deja el borrador', () async {
++      await container.read(provider.future);
++      repository.islrSaves.add(
++        const Error(
++          ValidationFailure(message: 'x', code: 'DECLARACION_INCOMPLETA'),
++        ),
++      );
++
++      final error = await container.read(provider.notifier).save({'101': 1});
++
++      expect(error, contains('Faltan datos'));
++      expect(container.read(provider).value!.id, 'b-1');
++    });
++
++    test('presentar deja la declaracion en el estado', () async {
++      await container.read(provider.future);
++      repository.answers.add(Success(_declaration));
++
++      final result = await present();
++
++      expect(result, isA<SignAccepted>());
++      expect(repository.calls.last['totalCents'], 100);
++      expect(
++        container.read(provider).value!.declaration!.formNumber,
++        '99025-2025-000001',
++      );
++    });
++
++    test('un reintento reusa la llave; otro total estrena otra', () async {
++      await container.read(provider.future);
++      const wrong = ValidationFailure(message: 'x', code: 'PIN_INVALIDO');
++      repository.answers.addAll([
++        const Error(wrong),
++        const Error(wrong),
++        const Error(wrong),
++      ]);
++
++      await present();
++      await present();
++      await present(cents: 5);
++
++      final used = [
++        for (final c in repository.calls)
++          if (c['present'] == true) c['idempotencyKey'],
++      ];
++      expect(used[0], used[1]);
++      expect(used[2], isNot(used[0]));
++    });
++
++    test('MONTO_DESACTUALIZADO se explica', () async {
++      await container.read(provider.future);
++      repository.answers.add(
++        const Error(
++          ValidationFailure(message: 'x', code: 'MONTO_DESACTUALIZADO'),
++        ),
++      );
++
++      final result = await present();
++
++      expect((result as SignFailed).message, contains('Calcula de nuevo'));
++    });
++
++    test('islrReturnAvailable es true solo con opciones', () async {
++      expect(await container.read(islrReturnAvailableProvider.future), isFalse);
++
++      repository.islrOptions = const [
++        IslrReturnOption(
++          year: 2025,
++          form: IslrReturnForm.definitive,
++          canStart: true,
++        ),
++      ];
++      container
++        ..invalidate(islrReturnOptionsProvider)
++        ..invalidate(islrReturnAvailableProvider);
++
++      expect(await container.read(islrReturnAvailableProvider.future), isTrue);
++    });
++  });
++
++  group('pantallas de renta', () {
++    late FakeDeclarations repository;
++
++    Future<List<(int, IslrReturnForm)>> pumpOptions(
++      WidgetTester tester,
++    ) async {
++      final opened = <(int, IslrReturnForm)>[];
++      await _pump(
++        tester,
++        repository,
++        IslrReturnScreen(onOpen: (y, f) => opened.add((y, f))),
++      );
++      return opened;
++    }
++
++    Future<void> tap(WidgetTester tester, String key) async {
++      await tester.ensureVisible(find.byKey(Key(key)));
++      await tester.tap(find.byKey(Key(key)));
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() => repository = FakeDeclarations());
++
++    testWidgets('sin opciones lo explica', (tester) async {
++      repository.islrOptions = const [];
++      await pumpOptions(tester);
++
++      expect(find.byKey(const Key('islr_unavailable')), findsOneWidget);
++    });
++
++    testWidgets('lista las opciones: iniciar, ya presentada y no se puede', (
++      tester,
++    ) async {
++      repository.islrOptions = [
++        const IslrReturnOption(
++          year: 2025,
++          form: IslrReturnForm.definitive,
++          canStart: true,
++          late: true,
++        ),
++        IslrReturnOption(
++          year: 2026,
++          form: IslrReturnForm.estimated,
++          declaration: _declaration,
++        ),
++        const IslrReturnOption(
++          year: 2026,
++          form: IslrReturnForm.definitive,
++          reason: 'Aún no termina.',
++        ),
++      ];
++      final opened = await pumpOptions(tester);
++
++      expect(find.text('Declaración extemporánea'), findsOneWidget);
++      expect(find.text('99025-2025-000001'), findsOneWidget);
++      expect(find.text('Aún no termina.'), findsOneWidget);
++
++      await tap(tester, 'islr_start_2025_DEFINITIVA');
++
++      expect(opened, [(2025, IslrReturnForm.definitive)]);
++    });
++
++    testWidgets('escribir, calcular y firmar', (tester) async {
++      repository
++        ..islrDrafts.add(Success(_draft()))
++        ..islrSaves.add(
++          Success(_draft(income: 300000, payable: 4714500, canRegister: true)),
++        )
++        ..answers.add(Success(_declaration));
++      await _pump(
++        tester,
++        repository,
++        const IslrReturnFormScreen(year: 2025, form: IslrReturnForm.definitive),
++      );
++      expect(find.byKey(const Key('islr_section_A')), findsOneWidget);
++      expect(
++        tester
++            .widget<AppButton>(find.byKey(const Key('islr_present')))
++            .onPressed,
++        isNull,
++      );
++
++      await tester.enterText(
++        find.byKey(const Key('islr_casilla_101')),
++        '300000',
++      );
++      await tester.pumpAndSettle();
++      expect(find.byKey(const Key('islr_dirty')), findsOneWidget);
++      expect(
++        tester
++            .widget<AppButton>(find.byKey(const Key('islr_present')))
++            .onPressed,
++        isNull,
++      );
++
++      await tap(tester, 'islr_calculate');
++      expect(find.byKey(const Key('islr_dirty')), findsNothing);
++      expect(
++        repository.calls.where((c) => c['save'] == true).single['values'],
++        {
++          '101': 300000,
++        },
++      );
++      expect(find.text('Bs. 47.145,00'), findsWidgets);
++
++      await tap(tester, 'islr_present');
++      expect(find.text('Firmar la declaración de renta'), findsOneWidget);
++      await tester.tap(find.byKey(const Key('sign_sheet_start')));
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byKey(const Key('sign_sheet_key')),
++        'Clave-123',
++      );
++      await tester.pump();
++      await tester.tap(find.byKey(const Key('sign_sheet_confirm')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('islr_presented')), findsOneWidget);
++      expect(find.text('99025-2025-000001'), findsOneWidget);
++      expect(
++        repository.calls
++            .where((c) => c['present'] == true)
++            .single['totalCents'],
++        4714500,
++      );
++    });
++
++    testWidgets('si el core dice que no se puede, lo explica', (tester) async {
++      repository.islrDrafts.add(
++        Success(_draft(reason: 'Escribe el enriquecimiento.')),
++      );
++      await _pump(
++        tester,
++        repository,
++        const IslrReturnFormScreen(year: 2025, form: IslrReturnForm.definitive),
++      );
++
++      expect(find.byKey(const Key('islr_reason')), findsOneWidget);
++    });
++
++    testWidgets('un fallo al abrir ofrece reintentar', (tester) async {
++      repository.islrDrafts.add(
++        const Error(
++          ValidationFailure(message: 'x', code: 'EJERCICIO_NO_DECLARABLE'),
++        ),
++      );
++      await _pump(
++        tester,
++        repository,
++        const IslrReturnFormScreen(year: 2025, form: IslrReturnForm.definitive),
++      );
++
++      expect(
++        find.text('Ese ejercicio todavía no se puede declarar.'),
++        findsOneWidget,
++      );
++      expect(find.byKey(const Key('islr_form_retry')), findsOneWidget);
++    });
++  });
++}
++
++Future<void> _pump(
++  WidgetTester tester,
++  FakeDeclarations repository,
++  Widget home,
++) async {
++  tester.view.physicalSize = const Size(400, 2400);
++  tester.view.devicePixelRatio = 1;
++  addTearDown(tester.view.reset);
++  final container = ProviderContainer(
++    overrides: [
++      hasDeviceCertificateProvider.overrideWith((ref) async => false),
++      signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++      biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++      declarationsRepositoryProvider.overrideWithValue(repository),
++      invoicingAccountProvider.overrideWithValue(_account),
++    ],
++  );
++  addTearDown(container.dispose);
++  await tester.pumpWidget(
++    UncontrolledProviderScope(
++      container: container,
++      child: MaterialApp(theme: AppTheme.light, home: home),
++    ),
++  );
++  await tester.pumpAndSettle();
++}
+diff --git a/test/features/invoicing/presentation/invoicing_screen_test.dart b/test/features/invoicing/presentation/invoicing_screen_test.dart
+index 35231c5..1efae1e 100644
+--- a/test/features/invoicing/presentation/invoicing_screen_test.dart
++++ b/test/features/invoicing/presentation/invoicing_screen_test.dart
+@@ -76,6 +76,7 @@ Future<void> _pump(
+   VoidCallback? onMyCode,
+   VoidCallback? onCustomization,
+   VoidCallback? onDpp,
++  VoidCallback? onIslrReturn,
+   Completer<void>? hold,
+   DocumentTab initialTab = DocumentTab.issued,
+ }) async {
+@@ -141,6 +142,7 @@ Future<void> _pump(
+           onMyCode: onMyCode,
+           onCustomization: onCustomization,
+           onDpp: onDpp,
++          onIslrReturn: onIslrReturn,
+         ),
+       ),
+     ),
+@@ -273,6 +275,22 @@ void main() {
+       expect(find.text('Aporte DPP'), findsNothing);
+     });
+ 
++    testWidgets('«Renta (ISLR)» no sale si el core no la ofrece', (
++      tester,
++    ) async {
++      await _pump(tester);
++
++      expect(find.text('Renta (ISLR)'), findsNothing);
++    });
++
++    testWidgets('«Renta (ISLR)» llama a su callback', (tester) async {
++      final calls = <String>[];
++      await _pump(tester, onIslrReturn: () => calls.add('renta'));
++      await tester.tap(find.text('Renta (ISLR)'));
++
++      expect(calls, ['renta']);
++    });
++
+     testWidgets('«Aporte DPP» llama a su callback', (tester) async {
+       final calls = <String>[];
+       await _pump(tester, onDpp: () => calls.add('dpp'));
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Azul del centro del splash del rediseno (#14287A). La ventana nativa
+         lo muestra mientras arranca Flutter, asi no hay un destello blanco
+         antes del splash animado. -->
+    <color name="splash_background">#14287A</color>
+</resources>

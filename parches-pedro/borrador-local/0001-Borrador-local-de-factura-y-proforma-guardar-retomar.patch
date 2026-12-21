@@ -1,0 +1,865 @@
+From dc584f3d08556edca0dfdd858e596246d7cfa4e6 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 00:38:03 -0400
+Subject: [PATCH] Borrador local de factura y proforma: guardar, retomar y
+ descartar en el telefono
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  21 ++
+ .../invoicing/data/local_draft_store.dart     |  54 +++++
+ .../invoicing/domain/local_invoice_draft.dart | 179 ++++++++++++++
+ .../presentation/local_draft_providers.dart   |   8 +
+ .../presentation/screens/document_wizard.dart | 226 +++++++++++++++++-
+ .../domain/local_invoice_draft_test.dart      | 114 +++++++++
+ .../presentation/document_wizard_test.dart    | 101 ++++++++
+ 7 files changed, 702 insertions(+), 1 deletion(-)
+ create mode 100644 lib/features/invoicing/data/local_draft_store.dart
+ create mode 100644 lib/features/invoicing/domain/local_invoice_draft.dart
+ create mode 100644 lib/features/invoicing/presentation/local_draft_providers.dart
+ create mode 100644 test/features/invoicing/domain/local_invoice_draft_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..1f4b9b2 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,24 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Borrador local de factura y proforma (19-dic-2026)
++
++Como V2: lo que el asistente tiene escrito se puede **guardar en este teléfono** y retomar después. No es un
++documento: no existe en el core, no tiene número ni valor fiscal, y no se comparte con la web.
++
++- **Guardar:** en el paso de los ítems, «Guardar como borrador» (sale en cuanto hay una descripción o un
++  precio; no sale en «Facturar esta orden/guía», cuyas líneas son fijas). Guarda el tipo de cliente (general o
++  el RIF para volver a buscarlo: los datos del cliente no se guardan), el lugar de emisión, los ítems tal cual
++  se escribieron (descripción, cantidad, precio, alícuota) y las promociones. La forma de pago no: se elige al
++  cobrar.
++- **Retomar:** al abrir una factura (o proforma) nueva, si hay un borrador y el asistente está en blanco, el
++  paso 1 muestra «Tienes un borrador» (fecha, ítems y cliente) con «Retomar» y «Descartar». Una factura general
++  sigue en los ítems; con un cliente, se vuelve a buscar su RIF y se sigue desde ahí.
++- **Se borra** al emitir la factura, al guardar la proforma o al descartarlo. Hay uno por cuenta y por tipo
++  (factura / proforma).
++- **Dónde:** `domain/local_invoice_draft.dart` (datos y JSON tolerante: un valor dañado se ignora),
++  `data/local_draft_store.dart` y `presentation/local_draft_providers.dart`. Va en el **almacenamiento seguro**
++  del teléfono (`SecureStorage`, el mismo de los tokens), sin paquetes nuevos: un borrador lleva el RIF de
++  clientes y precios. No sale del teléfono; no se sincroniza entre dispositivos.
++- **Sin cambios en el core.**
+diff --git a/lib/features/invoicing/data/local_draft_store.dart b/lib/features/invoicing/data/local_draft_store.dart
+new file mode 100644
+index 0000000..47b3122
+--- /dev/null
++++ b/lib/features/invoicing/data/local_draft_store.dart
+@@ -0,0 +1,54 @@
++import 'package:seniat/core/storage/secure_storage.dart';
++import 'package:seniat/features/invoicing/domain/local_invoice_draft.dart';
++
++/// Donde se guarda el borrador local de la factura o la proforma: el
++/// almacenamiento seguro del telefono, una entrada por cuenta y por tipo
++/// (factura o proforma). Nunca sale del telefono.
++///
++/// Un fallo del almacenamiento no rompe el asistente: leer devuelve `null`
++/// y escribir devuelve `false`.
++class LocalDraftStore {
++  /// Crea el almacen sobre [SecureStorage].
++  const LocalDraftStore(this._storage);
++
++  final SecureStorage _storage;
++
++  String _key(String taxId, {required bool proforma}) =>
++      'invoicing.draft.v1.$taxId.${proforma ? 'proforma' : 'factura'}';
++
++  /// El borrador guardado de [taxId], o `null` si no hay (o esta dañado).
++  Future<LocalInvoiceDraft?> read(
++    String taxId, {
++    required bool proforma,
++  }) async {
++    try {
++      return LocalInvoiceDraft.decode(
++        await _storage.read(_key(taxId, proforma: proforma)),
++      );
++    } on Object {
++      return null;
++    }
++  }
++
++  /// Guarda [draft]; `false` si no se pudo.
++  Future<bool> write(String taxId, LocalInvoiceDraft draft) async {
++    try {
++      await _storage.write(
++        _key(taxId, proforma: draft.proforma),
++        draft.encode(),
++      );
++      return true;
++    } on Object {
++      return false;
++    }
++  }
++
++  /// Borra el borrador de [taxId].
++  Future<void> delete(String taxId, {required bool proforma}) async {
++    try {
++      await _storage.delete(_key(taxId, proforma: proforma));
++    } on Object {
++      // Sin almacenamiento no hay nada que borrar.
++    }
++  }
++}
+diff --git a/lib/features/invoicing/domain/local_invoice_draft.dart b/lib/features/invoicing/domain/local_invoice_draft.dart
+new file mode 100644
+index 0000000..dda6497
+--- /dev/null
++++ b/lib/features/invoicing/domain/local_invoice_draft.dart
+@@ -0,0 +1,179 @@
++import 'dart:convert';
++
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++
++/// Un item de un borrador local, con lo escrito tal cual (texto): se guarda
++/// lo que la persona tecleo, no un monto ya interpretado.
++class LocalDraftItem {
++  /// Crea el item.
++  const LocalDraftItem({
++    required this.description,
++    required this.quantity,
++    required this.price,
++    required this.vat,
++  });
++
++  /// Lo que escribio en «Descripcion».
++  final String description;
++
++  /// La cantidad escrita.
++  final String quantity;
++
++  /// El precio escrito, sin IVA.
++  final String price;
++
++  /// La alicuota elegida.
++  final VatRate vat;
++
++  /// Si tiene algo escrito.
++  bool get hasContent =>
++      description.trim().isNotEmpty || price.trim().isNotEmpty;
++
++  /// El JSON del item.
++  Map<String, Object?> toJson() => {
++    'descripcion': description,
++    'cantidad': quantity,
++    'precio': price,
++    'alicuota': vat.code,
++  };
++
++  /// El item de [json], o `null` si no es uno.
++  static LocalDraftItem? fromJson(Object? json) {
++    if (json is! Map) return null;
++    final vat = VatRate.fromCode('${json['alicuota']}') ?? VatRate.general;
++    return LocalDraftItem(
++      description: '${json['descripcion'] ?? ''}',
++      quantity: '${json['cantidad'] ?? '1'}',
++      price: '${json['precio'] ?? ''}',
++      vat: vat,
++    );
++  }
++}
++
++/// Una promocion de un borrador local: a que item (por su posicion), cuanto
++/// y con que texto.
++class LocalDraftPromotion {
++  /// Crea la promocion.
++  const LocalDraftPromotion({
++    required this.itemIndex,
++    required this.amount,
++    required this.description,
++  });
++
++  /// La posicion del item al que se aplica, o `null` si no se eligio.
++  final int? itemIndex;
++
++  /// El monto escrito.
++  final String amount;
++
++  /// El texto escrito.
++  final String description;
++
++  /// El JSON de la promocion.
++  Map<String, Object?> toJson() => {
++    'item': itemIndex,
++    'monto': amount,
++    'descripcion': description,
++  };
++
++  /// La promocion de [json], o `null` si no es una.
++  static LocalDraftPromotion? fromJson(Object? json) {
++    if (json is! Map) return null;
++    final index = json['item'];
++    return LocalDraftPromotion(
++      itemIndex: index is int ? index : null,
++      amount: '${json['monto'] ?? ''}',
++      description: '${json['descripcion'] ?? ''}',
++    );
++  }
++}
++
++/// El borrador local de una factura o una proforma (18/12, como V2): lo que
++/// el asistente tenia escrito, guardado **en este telefono**. No es un
++/// documento: no existe en el core, no tiene numero ni valor fiscal, y se
++/// borra al emitir, al guardar la proforma o al descartarlo.
++///
++/// Lleva el cliente (general, o su RIF para volver a buscarlo: los datos
++/// del cliente no se guardan), el lugar de emision, los items y las
++/// promociones. La forma de pago se elige al cobrar y no se guarda.
++class LocalInvoiceDraft {
++  /// Crea el borrador.
++  const LocalInvoiceDraft({
++    required this.savedAt,
++    required this.proforma,
++    required this.general,
++    required this.clientTaxId,
++    required this.place,
++    required this.items,
++    required this.promotions,
++  });
++
++  /// Cuando se guardo.
++  final DateTime savedAt;
++
++  /// Si es de una proforma (si no, de una factura).
++  final bool proforma;
++
++  /// Si la factura era general (sin datos del cliente).
++  final bool general;
++
++  /// El RIF o la cedula del cliente escrito, con la letra; vacio si no habia.
++  final String clientTaxId;
++
++  /// El lugar de emision.
++  final String place;
++
++  /// Los items.
++  final List<LocalDraftItem> items;
++
++  /// Las promociones.
++  final List<LocalDraftPromotion> promotions;
++
++  /// Si vale la pena guardarlo: algun item con algo escrito.
++  bool get hasContent => items.any((i) => i.hasContent);
++
++  /// Cuantos items tienen algo escrito.
++  int get itemCount => items.where((i) => i.hasContent).length;
++
++  /// El JSON que se guarda.
++  String encode() => jsonEncode({
++    'version': 1,
++    'guardadoEn': savedAt.toUtc().toIso8601String(),
++    'proforma': proforma,
++    'general': general,
++    'cliente': clientTaxId,
++    'lugar': place,
++    'items': [for (final i in items) i.toJson()],
++    'promociones': [for (final p in promotions) p.toJson()],
++  });
++
++  /// El borrador de [raw], o `null` si no es uno valido (un valor dañado se
++  /// ignora: nunca rompe la pantalla).
++  static LocalInvoiceDraft? decode(String? raw) {
++    if (raw == null || raw.isEmpty) return null;
++    try {
++      final json = jsonDecode(raw);
++      if (json is! Map || json['version'] != 1) return null;
++      final savedAt = DateTime.tryParse('${json['guardadoEn']}');
++      if (savedAt == null) return null;
++      final items = [
++        for (final i in (json['items'] as List? ?? const []))
++          ?LocalDraftItem.fromJson(i),
++      ];
++      return LocalInvoiceDraft(
++        savedAt: savedAt,
++        proforma: json['proforma'] == true,
++        general: json['general'] == true,
++        clientTaxId: '${json['cliente'] ?? ''}',
++        place: '${json['lugar'] ?? ''}',
++        items: items,
++        promotions: [
++          for (final p in (json['promociones'] as List? ?? const []))
++            ?LocalDraftPromotion.fromJson(p),
++        ],
++      );
++    } on Object {
++      return null;
++    }
++  }
++}
+diff --git a/lib/features/invoicing/presentation/local_draft_providers.dart b/lib/features/invoicing/presentation/local_draft_providers.dart
+new file mode 100644
+index 0000000..5e316f6
+--- /dev/null
++++ b/lib/features/invoicing/presentation/local_draft_providers.dart
+@@ -0,0 +1,8 @@
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/providers.dart';
++import 'package:seniat/features/invoicing/data/local_draft_store.dart';
++
++/// El almacen del borrador local de factura y proforma.
++final localDraftStoreProvider = Provider<LocalDraftStore>(
++  (ref) => LocalDraftStore(ref.watch(secureStorageProvider)),
++);
+diff --git a/lib/features/invoicing/presentation/screens/document_wizard.dart b/lib/features/invoicing/presentation/screens/document_wizard.dart
+index 2f4f730..af8f98c 100644
+--- a/lib/features/invoicing/presentation/screens/document_wizard.dart
++++ b/lib/features/invoicing/presentation/screens/document_wizard.dart
+@@ -36,6 +36,7 @@ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoice_draft.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoicing_module.dart';
+ import 'package:seniat/features/invoicing/domain/invoice_draft_logic.dart';
++import 'package:seniat/features/invoicing/domain/local_invoice_draft.dart';
+ import 'package:seniat/features/invoicing/domain/reference_currency.dart';
+ import 'package:seniat/features/invoicing/domain/signing.dart';
+ import 'package:seniat/features/invoicing/presentation/catalog_items_host.dart';
+@@ -44,6 +45,8 @@ import 'package:seniat/features/invoicing/presentation/certificate_module_notifi
+ import 'package:seniat/features/invoicing/presentation/device_signer.dart';
+ import 'package:seniat/features/invoicing/presentation/dispatch_providers.dart';
+ import 'package:seniat/features/invoicing/presentation/document_draft_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/local_draft_providers.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/bolivares_amount.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/charge_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_items_editor.dart';
+@@ -200,7 +203,165 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+   @override
+   void initState() {
+     super.initState();
+-    if (widget.fromGuide case final guide?) _prefillFrom(guide);
++    if (widget.fromGuide case final guide?) {
++      _prefillFrom(guide);
++    } else {
++      unawaited(_loadSavedDraft());
++    }
++  }
++
++  /// El borrador local guardado en este telefono (18/12), si hay uno y el
++  /// asistente todavia esta en blanco.
++  LocalInvoiceDraft? _savedDraft;
++
++  /// Lo que se avisa tras guardar el borrador; `null` si no se acaba de
++  /// guardar.
++  String? _draftNotice;
++
++  String? get _ownerTaxId => ref.read(invoicingAccountProvider)?.taxId;
++
++  Future<void> _loadSavedDraft() async {
++    final taxId = _ownerTaxId;
++    if (taxId == null) return;
++    final saved = await ref
++        .read(localDraftStoreProvider)
++        .read(taxId, proforma: _proforma);
++    if (!mounted || saved == null || !saved.hasContent) return;
++    setState(() => _savedDraft = saved);
++  }
++
++  /// Si el asistente ya tiene algo escrito: un item con descripcion o precio.
++  bool get _hasWork => _drafts.any(
++    (d) =>
++        d.description.text.trim().isNotEmpty || d.price.text.trim().isNotEmpty,
++  );
++
++  /// Lo que hay escrito, listo para guardarse.
++  LocalInvoiceDraft _currentDraft() {
++    final taxId = _receiver != null && _kind == _ClientKind.personalized
++        ? _receiver!.taxId
++        : (_rif.text.trim().isEmpty ? '' : _fullRif);
++    return LocalInvoiceDraft(
++      savedAt: DateTime.now(),
++      proforma: _proforma,
++      general: _kind == _ClientKind.general,
++      clientTaxId: taxId,
++      place: _place.text,
++      items: [
++        for (final d in _drafts)
++          LocalDraftItem(
++            description: d.description.text,
++            quantity: d.quantity.text,
++            price: d.price.text,
++            vat: d.vat,
++          ),
++      ],
++      promotions: [
++        for (final p in _promotions)
++          LocalDraftPromotion(
++            itemIndex: _drafts.indexWhere((d) => d.id == p.itemId) >= 0
++                ? _drafts.indexWhere((d) => d.id == p.itemId)
++                : null,
++            amount: p.amount.text,
++            description: p.description.text,
++          ),
++      ],
++    );
++  }
++
++  /// «Guardar como borrador»: lo escrito queda en este telefono.
++  Future<void> _saveLocalDraft() async {
++    final taxId = _ownerTaxId;
++    if (taxId == null) return;
++    final ok = await ref
++        .read(localDraftStoreProvider)
++        .write(taxId, _currentDraft());
++    if (!mounted) return;
++    setState(
++      () => _draftNotice = ok
++          ? 'Borrador guardado en este teléfono. Lo retomas al abrir '
++                '${_proforma ? 'una proforma' : 'una factura'} nueva.'
++          : 'No pudimos guardar el borrador.',
++    );
++  }
++
++  /// Borra el borrador guardado (al emitir, al guardar la proforma o al
++  /// descartarlo).
++  void _clearSavedDraft() {
++    final taxId = _ownerTaxId;
++    if (taxId != null) {
++      unawaited(
++        ref.read(localDraftStoreProvider).delete(taxId, proforma: _proforma),
++      );
++    }
++    if (mounted) {
++      setState(() {
++        _savedDraft = null;
++        _draftNotice = null;
++      });
++    }
++  }
++
++  /// «Retomar»: vuelve a poner lo guardado. Una factura general sigue en los
++  /// items; con un cliente, se vuelve a buscar su RIF y se sigue desde ahi.
++  void _resumeSavedDraft() {
++    final saved = _savedDraft;
++    if (saved == null) return;
++    for (final draft in _drafts) {
++      draft.dispose();
++    }
++    for (final promotion in _promotions) {
++      promotion.dispose();
++    }
++    _promotions.clear();
++    _drafts = [
++      for (final item in saved.items)
++        _newDraft()
++          ..description.text = item.description
++          ..quantity.text = item.quantity
++          ..price.text = item.price
++          ..vat = item.vat
++          ..typed = item.description.isNotEmpty,
++    ];
++    if (_drafts.isEmpty) _drafts = [_newDraft()];
++    for (final p in saved.promotions) {
++      final index = p.itemIndex;
++      _promotions.add(
++        PromotionDraft(
++            id: _nextPromotionId++,
++            itemId: index != null && index < _drafts.length
++                ? _drafts[index].id
++                : null,
++          )
++          ..amount.text = p.amount
++          ..description.text = p.description,
++      );
++    }
++    _place.text = saved.place.isEmpty ? defaultPlace : saved.place;
++    setState(() {
++      _savedDraft = null;
++      _draftNotice = null;
++      _confirmed = false;
++      _error = null;
++      _showErrors = false;
++      if (saved.general) {
++        _kind = _ClientKind.general;
++        _receiver = generalClient;
++        _step = 2;
++      } else {
++        _kind = _ClientKind.personalized;
++        _receiver = null;
++        _step = 1;
++      }
++    });
++    final taxId = saved.clientTaxId;
++    if (!saved.general && taxId.length > 1) {
++      _rifType = taxId.substring(0, 1);
++      _rif.text = taxId.substring(1);
++      WidgetsBinding.instance.addPostFrameCallback((_) {
++        if (mounted) unawaited(_lookup());
++      });
++    }
+   }
+ 
+   /// Arranca con el despacho [guide]: lo cita, un item por linea con su
+@@ -410,6 +571,53 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+         'el documento.',
+   );
+ 
++  /// «Tienes un borrador»: lo guardado en este telefono, con «Retomar» y
++  /// «Descartar».
++  Widget _savedDraftBanner() {
++    final saved = _savedDraft!;
++    final count = saved.itemCount;
++    return InfoBanner.info(
++      key: const Key('draft_saved_banner'),
++      title: 'Tienes un borrador',
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        spacing: AppSpacing.xs,
++        children: [
++          Text(
++            'Del ${formatShortDate(saved.savedAt)} · '
++            '${count == 1 ? '1 ítem' : '$count ítems'}'
++            '${saved.general
++                ? ' · factura general'
++                : saved.clientTaxId.isEmpty
++                ? ''
++                : ' · ${saved.clientTaxId}'}. '
++            'Está guardado solo en este teléfono.',
++            style: AppTypography.cardDescription,
++          ),
++          Wrap(
++            spacing: AppSpacing.sm,
++            runSpacing: AppSpacing.xs,
++            crossAxisAlignment: WrapCrossAlignment.center,
++            children: [
++              AppButton.secondary(
++                key: const Key('draft_resume'),
++                label: 'Retomar',
++                size: AppButtonSize.sm,
++                expanded: false,
++                onPressed: _resumeSavedDraft,
++              ),
++              AppTextLink(
++                key: const Key('draft_discard'),
++                label: 'Descartar',
++                onPressed: _clearSavedDraft,
++              ),
++            ],
++          ),
++        ],
++      ),
++    );
++  }
++
+   /// Cambia entre factura general y personalizada. La general ya tiene su
+   /// cliente; la personalizada vuelve a la busqueda.
+   void _selectKind(_ClientKind kind) {
+@@ -635,6 +843,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+         ),
+       );
+     }
++    if (invoice != null) _clearSavedDraft();
+     if (invoice != null && mounted) setState(() => _done = invoice);
+   }
+ 
+@@ -655,6 +864,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+           _error = failure.message;
+       }
+     });
++    if (result is Success) _clearSavedDraft();
+   }
+ 
+   void _another() {
+@@ -840,6 +1050,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+     final addressOk = hasAddress(issuer);
+     return [
+       if (!_proforma && _citesGuide) _guideNotice(),
++      if (_savedDraft != null && !_hasWork) _savedDraftBanner(),
+       if (_proforma && receiver == null)
+         const InfoBanner.info(
+           title: 'Una proforma no es una factura',
+@@ -1167,6 +1378,19 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+         onAdd: _addPromotion,
+         onRemove: _removePromotion,
+       ),
++    if (!_fixedLines && _hasWork) ...[
++      AppButton.secondary(
++        key: const Key('draft_save_local'),
++        label: 'Guardar como borrador',
++        icon: LucideIcons.fileText,
++        onPressed: () => unawaited(_saveLocalDraft()),
++      ),
++      if (_draftNotice case final notice?)
++        InfoBanner.success(
++          key: const Key('draft_saved_notice'),
++          message: notice,
++        ),
++    ],
+     if (_proforma)
+       AppButton.primary(
+         key: const Key('draft_continue'),
+diff --git a/test/features/invoicing/domain/local_invoice_draft_test.dart b/test/features/invoicing/domain/local_invoice_draft_test.dart
+new file mode 100644
+index 0000000..3d50566
+--- /dev/null
++++ b/test/features/invoicing/domain/local_invoice_draft_test.dart
+@@ -0,0 +1,114 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/features/invoicing/data/local_draft_store.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/local_invoice_draft.dart';
++
++import '../../../support/in_memory_secure_storage.dart';
++
++LocalInvoiceDraft _draft({bool proforma = false}) => LocalInvoiceDraft(
++  savedAt: DateTime.utc(2026, 12, 18, 15),
++  proforma: proforma,
++  general: false,
++  clientTaxId: 'J403456789',
++  place: 'Caracas',
++  items: const [
++    LocalDraftItem(
++      description: 'Reloj',
++      quantity: '2',
++      price: '2150000',
++      vat: VatRate.additional,
++    ),
++    LocalDraftItem(
++      description: '',
++      quantity: '1',
++      price: '',
++      vat: VatRate.general,
++    ),
++  ],
++  promotions: const [
++    LocalDraftPromotion(itemIndex: 0, amount: '500', description: 'Promo'),
++  ],
++);
++
++void main() {
++  group('LocalInvoiceDraft', () {
++    test('survives a round trip through its JSON', () {
++      final back = LocalInvoiceDraft.decode(_draft().encode())!;
++
++      expect(back.savedAt, DateTime.utc(2026, 12, 18, 15));
++      expect(back.proforma, isFalse);
++      expect(back.clientTaxId, 'J403456789');
++      expect(back.place, 'Caracas');
++      expect(back.items, hasLength(2));
++      expect(back.items.first.vat, VatRate.additional);
++      expect(back.items.first.price, '2150000');
++      expect(back.promotions.single.itemIndex, 0);
++      expect(back.itemCount, 1);
++      expect(back.hasContent, isTrue);
++    });
++
++    test('an empty draft has nothing worth saving', () {
++      final empty = LocalInvoiceDraft(
++        savedAt: DateTime.utc(2026),
++        proforma: false,
++        general: true,
++        clientTaxId: '',
++        place: '',
++        items: const [
++          LocalDraftItem(
++            description: ' ',
++            quantity: '1',
++            price: '',
++            vat: VatRate.general,
++          ),
++        ],
++        promotions: const [],
++      );
++
++      expect(empty.hasContent, isFalse);
++    });
++
++    test('a damaged value is ignored, never thrown', () {
++      expect(LocalInvoiceDraft.decode(null), isNull);
++      expect(LocalInvoiceDraft.decode(''), isNull);
++      expect(LocalInvoiceDraft.decode('no es json'), isNull);
++      expect(LocalInvoiceDraft.decode('{"version":2}'), isNull);
++      expect(LocalInvoiceDraft.decode('{"version":1}'), isNull);
++      expect(LocalInvoiceDraft.decode('[1,2]'), isNull);
++    });
++
++    test('an unknown rate falls back to the general one', () {
++      final item = LocalDraftItem.fromJson({'alicuota': 'ZZ'})!;
++
++      expect(item.vat, VatRate.general);
++    });
++  });
++
++  group('LocalDraftStore', () {
++    test('keeps one draft per account and per kind', () async {
++      final storage = InMemorySecureStorage();
++      final store = LocalDraftStore(storage);
++
++      await store.write('J1', _draft());
++      await store.write('J1', _draft(proforma: true));
++      await store.write('J2', _draft());
++
++      expect(storage.values, hasLength(3));
++      expect((await store.read('J1', proforma: false))!.proforma, isFalse);
++      expect((await store.read('J1', proforma: true))!.proforma, isTrue);
++      expect(await store.read('J3', proforma: false), isNull);
++
++      await store.delete('J1', proforma: false);
++      expect(await store.read('J1', proforma: false), isNull);
++      expect(await store.read('J2', proforma: false), isNotNull);
++    });
++
++    test('a failing storage never throws', () async {
++      final store = LocalDraftStore(ThrowingSecureStorage());
++
++      expect(await store.write('J1', _draft()), isFalse);
++      expect(await store.read('J1', proforma: false), isNull);
++      await store.delete('J1', proforma: false);
++    });
++  });
++}
+diff --git a/test/features/invoicing/presentation/document_wizard_test.dart b/test/features/invoicing/presentation/document_wizard_test.dart
+index 30884e2..5fdfd3e 100644
+--- a/test/features/invoicing/presentation/document_wizard_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_test.dart
+@@ -8,6 +8,7 @@ import 'package:seniat/core/device/biometric_service.dart';
+ import 'package:seniat/core/device/device_providers.dart';
+ import 'package:seniat/core/error/failure.dart';
+ import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/providers.dart';
+ import 'package:seniat/core/theme/app_theme.dart';
+ import 'package:seniat/core/theme/lucide_icons.g.dart';
+ import 'package:seniat/core/widgets/app_button.dart';
+@@ -37,6 +38,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/promotions_editor
+ import '../../../support/catalog_select.dart';
+ import '../../../support/document_detail_fixtures.dart';
+ import '../../../support/fake_signing_key_service.dart';
++import '../../../support/in_memory_secure_storage.dart';
+ import '../../../support/invoice_pdf_fake.dart';
+ import '../dispatch_test_support.dart';
+ 
+@@ -84,6 +86,7 @@ Future<void> _pump(
+   List<Dispatch>? pendingGuides,
+   Dispatch? fromGuide,
+   MockDispatchRepository? dispatches,
++  InMemorySecureStorage? storage,
+ }) async {
+   tester.view.physicalSize = size;
+   tester.view.devicePixelRatio = 1;
+@@ -123,6 +126,9 @@ Future<void> _pump(
+   final container = ProviderContainer(
+     overrides: [
+       fakeInvoicePdfRenderer(),
++      secureStorageProvider.overrideWithValue(
++        storage ?? InMemorySecureStorage(),
++      ),
+       fiscalDocumentsRepositoryProvider.overrideWithValue(_repository),
+       invoicingAccountProvider.overrideWithValue(account),
+       biometricServiceProvider.overrideWithValue(biometrics),
+@@ -215,6 +221,17 @@ Future<void> _findClient(WidgetTester tester) async {
+   await _tap(tester, 'draft_client_search');
+ }
+ 
++/// Abre otro asistente con el mismo almacenamiento, como al volver a entrar
++/// a la pantalla: el arbol anterior se desmonta antes.
++Future<void> _reopen(
++  WidgetTester tester,
++  InMemorySecureStorage storage, {
++  bool proforma = false,
++}) async {
++  await tester.pumpWidget(const SizedBox.shrink());
++  await _pump(tester, storage: storage, proforma: proforma);
++}
++
+ Future<void> _toStep2(WidgetTester tester) async {
+   await _findClient(tester);
+   await _tap(tester, 'draft_continue');
+@@ -2062,6 +2079,90 @@ void main() {
+     });
+   });
+ 
++  group('borrador local (18/12)', () {
++    testWidgets('saves what is written, and a new wizard offers to resume it', (
++      tester,
++    ) async {
++      final storage = InMemorySecureStorage();
++      await _pump(tester, storage: storage);
++      await _toStep2(tester);
++      expect(find.byKey(const Key('draft_save_local')), findsNothing);
++
++      await _enter(tester, 'contingency_item_description_0', 'Reloj');
++      await _enter(tester, 'contingency_item_price_0', '5000');
++      await _tap(tester, 'draft_save_local');
++
++      expect(find.byKey(const Key('draft_saved_notice')), findsOneWidget);
++      expect(storage.values.keys.single, contains('.factura'));
++      expect(storage.values.values.single, contains('Reloj'));
++
++      // Otra factura nueva con el mismo almacenamiento: ofrece el borrador.
++      await _reopen(tester, storage);
++      expect(find.byKey(const Key('draft_saved_banner')), findsOneWidget);
++      expect(find.textContaining('1 ítem'), findsOneWidget);
++
++      await _tap(tester, 'draft_resume');
++      expect(find.byKey(const Key('draft_saved_banner')), findsNothing);
++    });
++
++    testWidgets('resuming a general invoice brings back the items', (
++      tester,
++    ) async {
++      final storage = InMemorySecureStorage();
++      await _pump(tester, storage: storage);
++      await _tap(tester, 'draft_kind_general');
++      await _tap(tester, 'draft_continue');
++      await _enter(tester, 'contingency_item_description_0', 'Mesa');
++      await _enter(tester, 'contingency_item_price_0', '12000');
++      await _tap(tester, 'draft_save_local');
++
++      await _reopen(tester, storage);
++      await _tap(tester, 'draft_resume');
++
++      expect(
++        tester
++            .widget<TextField>(
++              find.descendant(
++                of: find.byKey(const Key('contingency_item_description_0')),
++                matching: find.byType(TextField),
++              ),
++            )
++            .controller!
++            .text,
++        'Mesa',
++      );
++    });
++
++    testWidgets('discarding deletes it', (tester) async {
++      final storage = InMemorySecureStorage();
++      await _pump(tester, storage: storage);
++      await _toStep2(tester);
++      await _enter(tester, 'contingency_item_description_0', 'Reloj');
++      await _tap(tester, 'draft_save_local');
++      expect(storage.values, isNotEmpty);
++
++      await _reopen(tester, storage);
++      await _tap(tester, 'draft_discard');
++
++      expect(find.byKey(const Key('draft_saved_banner')), findsNothing);
++      expect(storage.values, isEmpty);
++    });
++
++    testWidgets('an invoice draft is not offered in a proforma', (
++      tester,
++    ) async {
++      final storage = InMemorySecureStorage();
++      await _pump(tester, storage: storage);
++      await _toStep2(tester);
++      await _enter(tester, 'contingency_item_description_0', 'Reloj');
++      await _tap(tester, 'draft_save_local');
++
++      await _reopen(tester, storage, proforma: true);
++
++      expect(find.byKey(const Key('draft_saved_banner')), findsNothing);
++    });
++  });
++
+   group('responsive', () {
+     testWidgets('step 1 with the scan link fits 320px at 160% text', (
+       tester,
+-- 
+2.56.1.windows.1
+

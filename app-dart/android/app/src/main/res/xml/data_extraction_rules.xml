@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: nada viaja ni a la copia en la nube ni en la transferencia
+     entre dispositivos. allowBackup="false" no cubre la transferencia en
+     Android 12+, por eso hacen falta estas reglas (MOV-007 del pentest).
+     Tambien es lo que hace que la marca de la bienvenida se pierda al
+     reinstalar, como piden sus reglas. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" />
+        <exclude domain="file" />
+        <exclude domain="database" />
+        <exclude domain="sharedpref" />
+        <exclude domain="external" />
+    </device-transfer>
+</data-extraction-rules>

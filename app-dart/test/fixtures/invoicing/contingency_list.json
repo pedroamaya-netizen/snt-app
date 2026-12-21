@@ -1,0 +1,91 @@
+[
+  {
+    "id": "8688895e-2d5b-4595-bb99-b22b46bb50fb",
+    "tipo": "FACTURA",
+    "tipoEtiqueta": "Factura",
+    "numero": "000450",
+    "numeroControl": "00-000450",
+    "leyendaControl": "Nº de Control 00-000450",
+    "estado": "EMITIDO",
+    "fechaEmision": "2026-10-19T12:00:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "J-00000002-2",
+      "nombre": "INVERSIONES ORINOCO DIGITAL, C.A.",
+      "domicilio": "AV. LAS AMÉRICAS, CC LAS TAPIAS, LOCAL 7, MÉRIDA, MÉRIDA",
+      "correo": "facturacion@inversionesorinocodigital.example.test",
+      "telefono": "(0274) 555-4417",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-41234567-0",
+      "nombre": "INVERSIONES LARA 2020, C.A.",
+      "domicilio": "AV. LARA, CC CARDENALITO, LOCAL 3, BARQUISIMETO, LARA",
+      "correo": "admin@inverlara.test",
+      "telefono": null,
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Honorarios profesionales por servicios de diseño — jornada de taller presencial",
+        "cantidad": 1,
+        "precio": 25000,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 25000
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "No indicado en la factura en papel",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": null,
+    "tasaBcv": null,
+    "equivalenteDivisas": null,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 25000,
+      "baseReducida": 0,
+      "montoExento": 0,
+      "ivaGeneral": 4000,
+      "ivaReducida": 0,
+      "ivaTotal": 4000,
+      "subtotal": 25000,
+      "total": 29000,
+      "igtf": 0,
+      "totalPagar": 29000
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": null,
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-C37E80B4",
+      "firmante": "INVERSIONES ORINOCO DIGITAL, C.A.",
+      "metodo": "BIOMETRIA_APP",
+      "fecha": "2026-10-21T09:30:00-04:00"
+    },
+    "huella": "6B1870B96BFEC11CB1D363453A466725122AE5475584FCEB546197BBCED85E7D",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00-000450&rif=J-00000002-2",
+    "acuse": {
+      "id": "AC-2026-000000109",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-21T09:30:00-04:00",
+      "huellaDocumento": "6B1870B96BFEC11CB1D363453A466725122AE5475584FCEB546197BBCED85E7D"
+    },
+    "contingencia": {
+      "fechaPapel": "2026-10-19",
+      "registradaEl": "2026-10-21T09:30:00-04:00",
+      "motivo": "sin-luz",
+      "foto": {
+        "nombre": "factura-000450.jpg",
+        "tamano": 7440,
+        "sha256": "dc34ed2eb7971972afba41d4b72f8de51d81ced62916f213df3fc38503b0f247"
+      },
+      "corregidos": 0
+    }
+  }
+]

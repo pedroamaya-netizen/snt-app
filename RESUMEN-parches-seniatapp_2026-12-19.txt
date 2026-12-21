@@ -1,0 +1,99 @@
+RESUMEN DEL TRABAJO EN LA APP DART (SeniatApp) — 18 y 19 de diciembre de 2026
+=============================================================================
+Autor: Pedro Amaya · Fecha de este resumen: 19-dic-2026
+Base: rama flujo-unico del paquete de Guillermo (paquete-app-2026-12-16).
+Uso interno: el paquete es solo para trabajar en mi computadora. No subir ni compartir.
+Nada de esto se ha subido a ningún repositorio: todo es local, en ramas y parches.
+
+QUÉ HAY EN EL ZIP (parches-seniatapp_2026-12-19.zip)
+  parches-pedro/<rama>/*.patch   24 ramas, 28 parches (git format-patch flujo-unico..<rama>)
+  notas/nota-tecnica-core-campos-nuevos_2026-12-18.md   lo que el core debe aceptar (secciones 1 a 19)
+  notas/plan-bloque-c-declaraciones_2026-12-19.md       plan de las declaraciones
+  RESUMEN-parches-seniatapp_2026-12-19.txt              este archivo
+
+CÓMO SE APLICAN
+  Cada parche sale de flujo-unico, salvo la cadena de declaraciones (Bloque C), que va APILADA:
+  se aplican en este orden, uno sobre el anterior:
+    declaracion-iva-planilla -> declaracion-iva-presentar -> declaracion-retenciones -> declaracion-igtf
+    -> retencion-islr -> declaracion-dpp -> renta-islr
+  El resto son independientes entre sí:  git am parches-pedro/<rama>/*.patch
+  Convenciones: código en inglés, docs en español, commits normales, sin firmar nada ni subir.
+
+CONFLICTOS CONOCIDOS AL UNIR PARCHES (se resuelven a mano; yo ya los resolví en mi compilación)
+  - cantidades-decimales  con promocion-linea-negativa: contingency.dart, document_wizard.dart, promotions_editor.dart
+  - cantidades-decimales  con catalogo-precio: contingency_items_editor.dart (ContingencyItemDraft.fromCatalog:
+    combinar "double quantity = 1" con "int? priceCents")
+  - roles-facturacion     con retencion-islr: lib/core/router/invoicing_routes.dart (_documentScreen) y sus pruebas;
+    queda _documentView con los parámetros islr, mayNotes, mayCreate, mayWithhold
+  - libros-cierre         con declaracion-iva-planilla: lib/features/invoicing/data/books_api.dart (imports, constantes,
+    y los métodos forma99030 y closePeriod)
+  Los conflictos en docs/features/invoicing.md se resuelven conservando ambos textos.
+
+RAMAS, UNA POR UNA
+  Interfaz y facturación (18-dic)
+  - campos-misma-altura (2): campos de formulario con el mismo alto (44) en todas las plataformas.
+  - servicios-entradas: Servicios con Despachos, Retenciones (solo agentes), Libros y Catálogo.
+  - loader-consulta: aviso "Consultando los datos de <RIF>…" al consultar cédula o RIF.
+  - catalogo-precio: catálogo con precio guardado y moneda (Bs, USD, EUR). Campos nuevos del core.
+  - documentos-reglas: guía con Vehículo y Conductor en tres líneas, sin "Motivo" vacío, una guía vigente por factura.
+  - cantidades-decimales (D2): cantidades con hasta 6 decimales.
+  - promocion-linea-negativa (D1, 2): promociones y regalos como línea en negativo, como la web.
+  - sin-medio-pago: la factura ya no lleva medio de pago ni banco (decisión del 19-dic; la rama medio-pago-banco quedó descartada).
+  Bloque B (V2 que le faltaba a la app)
+  - alicuota-sugerida (B1): alícuota sugerida por tipo de bien y umbral en UT.
+  - reporte-x (B2): IVA del mes por alícuota en el resumen de Inicio.
+  - plazo-comprobante-iva (B4): plazo de 2 días hábiles para entregar el comprobante de IVA.
+  - nc-saldo-rebajas (B7, 3): barra de saldo por acreditar en la nota de crédito y rechazo de descuentos/rebajas.
+  - borrador-local (B8): guardar y retomar el borrador de factura o proforma en el teléfono.
+  - B3 (ISLR) quedó dentro del Bloque C (retencion-islr). B5 (multimoneda) NO se escribió: necesita campos del core.
+  - B6 (Libros) ya estaba completo en la app.
+  Bloque C (declaraciones web, apiladas; todas necesitan que el core publique la ruta)
+  - declaracion-iva-planilla (C1): planilla de IVA forma 99030, solo lectura, en Libros.
+  - declaracion-iva-presentar (C2): presentar o sustituir la declaración de IVA con firma.
+  - declaracion-retenciones (C3): retenciones de IVA forma 35 por quincena, con firma (solo agentes).
+  - declaracion-igtf (C4): IGTF forma 99021 por quincena, con firma.
+  - retencion-islr (C5): retención de ISLR sobre una factura recibida, con firma.
+  - declaracion-dpp (C6): aporte DPP forma 99019.
+  - renta-islr (C5b): renta (ISLR) definitiva y estimada con planilla que manda el core.
+  Bloque A (igualar a snt-web)
+  - catalogo-importar (A1): importar el catálogo desde un CSV (file_picker aprobado). Contrato YA publicado por el core.
+  - libros-xlsx (A2): el botón Excel de Libros arma un .xlsx de verdad (paquete archive, aprobado; el paquete excel
+    chocaba con pdf). Validado abriéndolo en Excel.
+  - roles-facturacion (A3): roles y permisos de la facturación como los de la web (GET /api/v1/accesos/mi-acceso;
+    6 permisos; acceso en espera o rechazado). Si el core no responde, no se restringe nada.
+  - libros-cierre (A4): períodos de los libros, "Lo que declaras" y "Cerrar el mes" contra el core. Con 404/501 la
+    app queda como antes.
+  Fuera de la app a propósito: procesos aduaneros (no van en la app móvil).
+
+LO QUE HAY QUE ACORDAR CON GUILLERMO Y TEO (detalle en la nota técnica)
+  1. Campos nuevos opcionales: precio y moneda en el catálogo; marca, modelo, nro. de transporte, licencia y contacto
+     en la guía de despacho. Confirmar el rótulo "Nro. de contacto".
+  2. Una sola guía vigente por factura (provisional hasta que Teo lo valide con Tributos).
+  3. Rutas del gateway que hoy solo propone la app: forma 99030, declaraciones (IVA, retenciones, IGTF, DPP, ISLR y
+     renta), retención de ISLR, períodos y cierre de Libros (/api/invoicing/books/periods...).
+  4. Roles: publicar /api/v1/accesos/mi-acceso en el gateway con el JWT de la app; si anular una factura sigue
+     exigiendo el permiso de emitir notas.
+  5. Cierre del mes: si exige permiso propio o firma, y si el mes en curso puede cerrarse.
+  6. Multimoneda (B5): qué campos acepta el core.
+  7. Que el core calcule siempre las reglas fiscales: la app es cliente delgado y solo muestra, pide y firma.
+
+PRUEBAS Y VERIFICACIÓN
+  - Cada rama: flutter analyze sin problemas y pruebas de test/features/invoicing y test/core en verde
+    (última corrida, en la rama libros-cierre: 3,189 pruebas).
+  - Cada cambio visible se verificó en el mockup de teléfono (http://localhost:5230/telefono.html).
+    Excepciones: plazo-comprobante-iva y declaracion-retenciones como agente (el demo no es agente) solo con pruebas.
+  - Pruebas live (test/live) piden red real: no se corren.
+
+DEMO LOCAL (carpeta seniatapp-demo, NO va en el zip)
+  Para ver todo en el mockup el servidor simulado (servidor/*.mjs) soporta los contratos nuevos: libros y catálogo, retenciones,
+  forma 35, IGTF, ISLR, DPP, renta, importar catálogo, roles (interruptor POST /api/v1/__prototipo/acceso) y períodos.
+  Esos cambios del demo aún no están commiteados allí. La web que sirve el mockup se compila con la rama demo-web
+  (datos de demostración, NO SUBIR) más todas las ramas de arriba.
+  Solo en la demo, y no en los parches: "Aprende en un minuto" visible en Perfil con videos simulados, como la app oficial.
+  La app real lo oculta mientras no haya videos con URL (decisión de Ezequiel del 23/11).
+
+PENDIENTE
+  - Enviar a Guillermo los mensajes redactados (no se han enviado).
+  - Unir a mano los parches en conflicto (lista arriba).
+  - Confirmar con Teo: "ocultar" = "Consultar", "dos elementos de posición", rótulo "Nro. de contacto".
+  - Multimoneda (B5) y la gestión de "Personas y accesos" (fuera del Bloque A).

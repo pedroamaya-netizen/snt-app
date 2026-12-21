@@ -1,0 +1,2003 @@
+From 008bb15bdf47a6364c9f2974eb75e4c2b1969264 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 13:32:09 -0400
+Subject: [PATCH] Aporte DPP (forma 99019): calcular con el core y presentar
+ firmado
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Pantalla Facturación → Aporte DPP: mes, empleados y sueldos opcionales; el
+core calcula (base mínima, base imponible, alícuota, impuesto) y la app lo
+firma con la hoja compartida. El acceso solo aparece si el core ofrece el
+servicio. Contrato propuesto bajo /api/invoicing/declarations/dpp.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  28 +
+ lib/core/router/invoicing_routes.dart         |  48 +-
+ .../invoicing/data/declarations_api.dart      |  82 +++
+ .../data/dtos/vat_declaration_dto.dart        |  35 ++
+ .../domain/declarations_repository.dart       |  25 +
+ .../domain/entities/dpp_declaration.dart      | 126 +++++
+ .../domain/vat_declaration_logic.dart         |  57 ++
+ .../presentation/declarations_notifier.dart   | 149 +++++
+ .../presentation/declarations_notifier.g.dart | 263 +++++++++
+ .../screens/dpp_declaration_screen.dart       | 330 +++++++++++
+ .../screens/invoicing_screen.dart             |  13 +
+ .../invoicing/declarations_test_support.dart  |  45 ++
+ .../invoicing/dpp_declaration_test.dart       | 528 ++++++++++++++++++
+ .../presentation/invoicing_screen_test.dart   |  16 +
+ 14 files changed, 1729 insertions(+), 16 deletions(-)
+ create mode 100644 lib/features/invoicing/domain/entities/dpp_declaration.dart
+ create mode 100644 lib/features/invoicing/presentation/screens/dpp_declaration_screen.dart
+ create mode 100644 test/features/invoicing/dpp_declaration_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 46bd987..a9f151c 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2435,3 +2435,31 @@ y retenido) y firma con la hoja compartida (`SignSheet`). Emitido, muestra el co
+   `data/islr_withholding_api.dart`, `data/dtos/islr_withholding_dto.dart`, `presentation/islr_withholding_notifier.dart`,
+   `presentation/screens/islr_withholding_screen.dart`, la ruta `/facturas/documento/:id/retencion-islr` y el botón en
+   `invoice_document_screen.dart`. Pruebas: `islr_withholding_test.dart` y `invoice_document_screen_test.dart`.
++
++## Aporte DPP, forma 99019 (C6, 19/12/2026)
++
++La web declara el Impuesto para la Protección de las Pensiones (DPP) cada
++mes. En el teléfono es una pantalla propia, **Facturación → Aporte DPP**, que
++solo aparece si el core ofrece el servicio (404 → el acceso se oculta, como
++el resto de lo nuevo).
++
++- **Qué se hace:** se elige el mes (los 6 anteriores al actual), se escribe el
++  número de empleados y, si se quiere, los sueldos declarados. «Calcular el
++  aporte» pide el cálculo al core y lo muestra: salario mínimo en divisa,
++  tasa del último día del mes, base mínima, base imponible (la mayor), alícuota
++  e impuesto. «Presentar la declaración» firma con la hoja compartida
++  (`SignSheet`).
++- **Quién decide:** el core. La app no calcula nada, ni sabe el plazo, ni si
++  el mes ya se puede declarar (`puedePresentar`, `extemporanea`, `motivo`).
++  Editar empleados o sueldos descarta el cálculo mostrado: lo firmado es lo
++  visto.
++- **Qué se firma:** `DECLARACION_DPP`, `forma=99019`, `periodo`,
++  `empleados`, `sueldos` (céntimos o vacío), `impuesto` (céntimos) y
++  `llave` (la `Idempotency-Key`, que se reusa en un reintento con las mismas
++  cifras). Si el cálculo cambió, el core responde `MONTO_DESACTUALIZADO`.
++- **Contrato propuesto** (ver la nota técnica §14): `GET
++  /api/invoicing/declarations/dpp?periodo=`, `POST …/dpp/calculation` y
++  `POST …/dpp`.
++- **Fuera de C6:** «Tasas e impuestos» (99016) es aduanero y no va en la app;
++  enajenación de inmuebles (99033), envite y azar (99022) y la vista JBIF
++  quedan para cuando Tributos diga que tienen uso móvil.
+diff --git a/lib/core/router/invoicing_routes.dart b/lib/core/router/invoicing_routes.dart
+index f4ea8c4..90a9503 100644
+--- a/lib/core/router/invoicing_routes.dart
++++ b/lib/core/router/invoicing_routes.dart
+@@ -7,6 +7,7 @@ import 'package:seniat/core/device/device_providers.dart';
+ import 'package:seniat/core/router/routes.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/proforma_qr.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/islr_withholding_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/catalog_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/contingency_new_screen.dart';
+@@ -15,6 +16,7 @@ import 'package:seniat/features/invoicing/presentation/screens/dispatch_new_scre
+ import 'package:seniat/features/invoicing/presentation/screens/dispatch_qr_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/dispatch_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/dispatches_screen.dart';
++import 'package:seniat/features/invoicing/presentation/screens/dpp_declaration_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoice_customization_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoice_document_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoice_new_screen.dart';
+@@ -134,6 +136,9 @@ abstract final class InvoicingRoutes {
+   /// Comprobante de retencion de un documento.
+   static const withholding = '/facturas/documento/:id/retencion';
+ 
++  /// Aporte DPP (forma 99019).
++  static const dpp = '/facturas/aporte-dpp';
++
+   /// Comprobante de retencion de ISLR de un documento recibido.
+   static const islrWithholding = '/facturas/documento/:id/retencion-islr';
+ 
+@@ -285,24 +290,35 @@ abstract final class InvoicingRoutes {
+   static List<RouteBase> build() => [
+     GoRoute(
+       path: home,
+-      builder: (context, state) => InvoicingScreen(
+-        initialTab: state.uri.queryParameters[homeTabParam] == homeReceivedTab
+-            ? DocumentTab.received
+-            : DocumentTab.issued,
+-        onBack: context.canPop() ? context.pop : null,
+-        onNewInvoice: () => unawaited(context.push(newInvoice)),
+-        onNewProforma: () => unawaited(context.push(newProforma)),
+-        onQrInvoice: () => unawaited(context.push(qrReader)),
+-        onBooks: () => unawaited(context.push(books)),
+-        onCertificate: () => unawaited(context.push(certificate)),
+-        onMyCode: () => unawaited(context.push(myCode)),
+-        onCatalog: () => unawaited(context.push(catalog)),
+-        onCustomization: () => unawaited(context.push(customization)),
+-        onDocument: (id) => unawaited(context.push(documentPath(id))),
+-        onWithholdings: () => unawaited(context.push(withholdingBatch)),
+-        onDispatches: () => unawaited(context.push(dispatches)),
++      builder: (context, state) => Consumer(
++        // El acceso al aporte DPP solo sale si el core lo ofrece.
++        builder: (context, ref, _) => InvoicingScreen(
++          onDpp: (ref.watch(dppAvailableProvider).value ?? false)
++              ? () => unawaited(context.push(dpp))
++              : null,
++          initialTab: state.uri.queryParameters[homeTabParam] == homeReceivedTab
++              ? DocumentTab.received
++              : DocumentTab.issued,
++          onBack: context.canPop() ? context.pop : null,
++          onNewInvoice: () => unawaited(context.push(newInvoice)),
++          onNewProforma: () => unawaited(context.push(newProforma)),
++          onQrInvoice: () => unawaited(context.push(qrReader)),
++          onBooks: () => unawaited(context.push(books)),
++          onCertificate: () => unawaited(context.push(certificate)),
++          onMyCode: () => unawaited(context.push(myCode)),
++          onCatalog: () => unawaited(context.push(catalog)),
++          onCustomization: () => unawaited(context.push(customization)),
++          onDocument: (id) => unawaited(context.push(documentPath(id))),
++          onWithholdings: () => unawaited(context.push(withholdingBatch)),
++          onDispatches: () => unawaited(context.push(dispatches)),
++        ),
+       ),
+     ),
++    GoRoute(
++      path: dpp,
++      builder: (context, state) =>
++          DppDeclarationScreen(onBack: context.canPop() ? context.pop : null),
++    ),
+     GoRoute(
+       path: dispatches,
+       builder: (context, state) => DispatchesScreen(
+diff --git a/lib/features/invoicing/data/declarations_api.dart b/lib/features/invoicing/data/declarations_api.dart
+index 7ce306c..51724af 100644
+--- a/lib/features/invoicing/data/declarations_api.dart
++++ b/lib/features/invoicing/data/declarations_api.dart
+@@ -4,6 +4,7 @@ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
+ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+@@ -131,6 +132,80 @@ class DeclarationsApi implements DeclarationsRepository {
+     );
+   }
+ 
++  @override
++  Future<Result<DppDeclarationState?>> dpp(String period) async {
++    if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
++    final result = await _send<Map<String, dynamic>, DppDeclarationState?>(
++      () => _dio.get<Map<String, dynamic>>(
++        DeclarationPaths.dpp,
++        queryParameters: {'periodo': period},
++      ),
++      (body) => VatDeclarationDto.dpp(body, period),
++    );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
++  @override
++  Future<Result<DppCalculation>> calculateDpp({
++    required String period,
++    required int employees,
++    int? declaredSalariesCents,
++  }) {
++    if (!_validPeriod.hasMatch(period)) {
++      return Future.value(const Error(_invalidPeriod));
++    }
++    return _send<Map<String, dynamic>, DppCalculation>(
++      () => _dio.post<Map<String, dynamic>>(
++        DeclarationPaths.dppCalculation,
++        data: {
++          'periodo': period,
++          'numeroEmpleados': employees,
++          if (declaredSalariesCents != null)
++            'sueldosDeclarados': declaredSalariesCents / 100,
++        },
++      ),
++      VatDeclarationDto.dppCalculation,
++    );
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentDpp({
++    required String period,
++    required int employees,
++    required int? declaredSalariesCents,
++    required int taxCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) {
++    if (!_validPeriod.hasMatch(period)) {
++      return Future.value(const Error(_invalidPeriod));
++    }
++    return _send<Map<String, dynamic>, VatDeclaration>(
++      () => _dio.post<Map<String, dynamic>>(
++        DeclarationPaths.dpp,
++        data: {
++          'periodo': period,
++          'numeroEmpleados': employees,
++          if (declaredSalariesCents != null)
++            'sueldosDeclarados': declaredSalariesCents / 100,
++          'impuesto': taxCents / 100,
++          ...switch (authorization) {
++            KeyAuthorization(:final key) => {'pin': key},
++            DeviceAuthorization(:final signature) => {
++              'firmaDispositivo': signature,
++            },
++          },
++        },
++        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
++      ),
++      VatDeclarationDto.declarationOf,
++      failureOf: facturadorSigningFailure,
++    );
++  }
++
+   @override
+   Future<Result<IgtfDeclarationState?>> igtf(
+     String period,
+@@ -221,4 +296,11 @@ abstract final class DeclarationPaths {
+   /// `GET ?periodo=&quincena=` (planilla) y `POST` (presentar la forma
+   /// 99021) → `/api/v1/me/declaraciones/igtf`. Solo quien percibe IGTF.
+   static const igtf = '/api/invoicing/declarations/igtf';
++
++  /// `GET ?periodo=` (estado) y `POST` (presentar la forma 99019, aporte DPP)
++  /// → `/api/v1/me/declaraciones/dpp`.
++  static const dpp = '/api/invoicing/declarations/dpp';
++
++  /// `POST` el calculo del aporte DPP → `/api/v1/me/declaraciones/dpp/calculo`.
++  static const dppCalculation = '/api/invoicing/declarations/dpp/calculation';
+ }
+diff --git a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+index 0319408..e7b6391 100644
+--- a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
++++ b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+@@ -46,6 +47,40 @@ abstract final class VatDeclarationDto {
+     );
+   }
+ 
++  /// `GET` de la forma 99019: `{ periodo, declaracion?, puedePresentar,
++  /// extemporanea, motivo? }`.
++  static DppDeclarationState dpp(Map<String, dynamic> json, String period) {
++    final declaration = json['declaracion'];
++    return DppDeclarationState(
++      period: period,
++      declaration: declaration is Map<String, dynamic>
++          ? declarationOf(declaration)
++          : null,
++      canPresent: json['puedePresentar'] == true,
++      late: json['extemporanea'] == true,
++      reason: json['motivo'] as String?,
++    );
++  }
++
++  /// El calculo de la forma 99019: `{ moneda, salarioMinimoDivisa,
++  /// tasaCambio, numeroEmpleados, baseMinima, sueldosDeclarados?,
++  /// baseImponible, alicuota, impuesto, motivo? }`.
++  static DppCalculation dppCalculation(Map<String, dynamic> json) {
++    final salaries = json['sueldosDeclarados'];
++    return DppCalculation(
++      currency: (json['moneda'] as String?) ?? 'USD',
++      minimumWageForeign: json['salarioMinimoDivisa']! as num,
++      exchangeRate: json['tasaCambio']! as num,
++      employees: (json['numeroEmpleados']! as num).toInt(),
++      minimumBaseCents: centsOf(json['baseMinima']),
++      declaredSalariesCents: salaries == null ? null : centsOf(salaries),
++      taxableBaseCents: centsOf(json['baseImponible']),
++      ratePercent: json['alicuota']! as num,
++      taxCents: centsOf(json['impuesto']),
++      reason: json['motivo'] as String?,
++    );
++  }
++
+   /// `GET` de la forma 99021: `{ periodo, quincena, items: [{ descripcion,
+   /// alicuota, cantidadOperaciones, baseImponible }], impuesto, declaracion?,
+   /// puedePresentar, puedeComplementar, motivo? }`.
+diff --git a/lib/features/invoicing/domain/declarations_repository.dart b/lib/features/invoicing/domain/declarations_repository.dart
+index d0776ee..2a4e9b3 100644
+--- a/lib/features/invoicing/domain/declarations_repository.dart
++++ b/lib/features/invoicing/domain/declarations_repository.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+@@ -60,6 +61,30 @@ abstract interface class DeclarationsRepository {
+     Fortnight fortnight,
+   );
+ 
++  /// Lo que el core dice de la declaracion DPP (forma 99019) del mes
++  /// [period]. `null` si el core todavia no publica este servicio.
++  Future<Result<DppDeclarationState?>> dpp(String period);
++
++  /// El calculo del core del aporte DPP de [period] para [employees]
++  /// empleados y, si se dan, [declaredSalariesCents] de sueldos.
++  Future<Result<DppCalculation>> calculateDpp({
++    required String period,
++    required int employees,
++    int? declaredSalariesCents,
++  });
++
++  /// Presenta la forma 99019 de [period] con los [employees] empleados, los
++  /// [declaredSalariesCents] (o `null`) y el impuesto [taxCents] que se
++  /// vieron y firmaron. Lo demas, como en [presentVat].
++  Future<Result<VatDeclaration>> presentDpp({
++    required String period,
++    required int employees,
++    required int? declaredSalariesCents,
++    required int taxCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  });
++
+   /// Presenta la forma 99021 de la [fortnight] de [period] con las
+   /// [operations] operaciones y el impuesto [taxCents] que se vieron y
+   /// firmaron. Con [supplement] es una complementaria. Lo demas, como en
+diff --git a/lib/features/invoicing/domain/entities/dpp_declaration.dart b/lib/features/invoicing/domain/entities/dpp_declaration.dart
+new file mode 100644
+index 0000000..f5aabf9
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/dpp_declaration.dart
+@@ -0,0 +1,126 @@
++// Los campos son todos final. No se usa @immutable porque domain es Dart
++// puro y package:meta no es dependencia directa del proyecto.
++// ignore_for_file: avoid_equals_and_hash_code_on_mutable_classes
++
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++
++/// El calculo del core del aporte DPP (forma 99019, Impuesto para la
++/// Proteccion de las Pensiones) para un mes y un numero de empleados.
++///
++/// `base minima = salario minimo en divisa × tasa × empleados`; la base
++/// imponible es la mayor entre esa y los sueldos declarados, y
++/// `impuesto = base imponible × alicuota`. La app solo lo muestra y lo firma.
++class DppCalculation {
++  /// Crea el calculo.
++  const DppCalculation({
++    required this.currency,
++    required this.minimumWageForeign,
++    required this.exchangeRate,
++    required this.employees,
++    required this.minimumBaseCents,
++    required this.taxableBaseCents,
++    required this.ratePercent,
++    required this.taxCents,
++    this.declaredSalariesCents,
++    this.reason,
++  });
++
++  /// La divisa del salario minimo de referencia (`USD`).
++  final String currency;
++
++  /// El salario minimo en [currency].
++  final num minimumWageForeign;
++
++  /// La tasa de cambio del ultimo dia del mes.
++  final num exchangeRate;
++
++  /// Los empleados declarados.
++  final int employees;
++
++  /// La base minima, en centimos de bolivar.
++  final int minimumBaseCents;
++
++  /// Los sueldos declarados, o `null` si no se declararon.
++  final int? declaredSalariesCents;
++
++  /// La base imponible (la mayor), en centimos.
++  final int taxableBaseCents;
++
++  /// La alicuota, en porcentaje.
++  final num ratePercent;
++
++  /// El impuesto a pagar, en centimos.
++  final int taxCents;
++
++  /// Por que no se puede presentar con estas cifras (texto del core), o
++  /// `null` si se puede.
++  final String? reason;
++
++  @override
++  bool operator ==(Object other) =>
++      other is DppCalculation &&
++      other.currency == currency &&
++      other.minimumWageForeign == minimumWageForeign &&
++      other.exchangeRate == exchangeRate &&
++      other.employees == employees &&
++      other.minimumBaseCents == minimumBaseCents &&
++      other.declaredSalariesCents == declaredSalariesCents &&
++      other.taxableBaseCents == taxableBaseCents &&
++      other.ratePercent == ratePercent &&
++      other.taxCents == taxCents &&
++      other.reason == reason;
++
++  @override
++  int get hashCode => Object.hash(
++    currency,
++    minimumWageForeign,
++    exchangeRate,
++    employees,
++    minimumBaseCents,
++    declaredSalariesCents,
++    taxableBaseCents,
++    ratePercent,
++    taxCents,
++    reason,
++  );
++}
++
++/// Lo que el core dice de la declaracion DPP de un mes: si ya hay una
++/// presentada y si se puede presentar. La app no decide nada de eso.
++class DppDeclarationState {
++  /// Crea el estado.
++  const DppDeclarationState({
++    required this.period,
++    this.declaration,
++    this.canPresent = false,
++    this.late = false,
++    this.reason,
++    this.justPresented = false,
++  });
++
++  /// El mes, `AAAAMM`.
++  final String period;
++
++  /// La declaracion presentada del mes, o `null`.
++  final VatDeclaration? declaration;
++
++  /// Si el core deja presentarla ahora.
++  final bool canPresent;
++
++  /// Si presentarla seria extemporaneo (el core lo avisa).
++  final bool late;
++
++  /// Por que no se puede presentar (texto del core), si no se puede.
++  final String? reason;
++
++  /// Si se acaba de presentar en esta pantalla.
++  final bool justPresented;
++
++  /// Un estado con la [declaration] recien presentada.
++  DppDeclarationState presented(VatDeclaration declaration) =>
++      DppDeclarationState(
++        period: period,
++        declaration: declaration,
++        justPresented: true,
++      );
++}
+diff --git a/lib/features/invoicing/domain/vat_declaration_logic.dart b/lib/features/invoicing/domain/vat_declaration_logic.dart
+index 2106b20..d8436a9 100644
+--- a/lib/features/invoicing/domain/vat_declaration_logic.dart
++++ b/lib/features/invoicing/domain/vat_declaration_logic.dart
+@@ -148,3 +148,60 @@ String igtfDeclarationFailureMessage(Failure failure) => switch (failure.code) {
+     'Esta quincena ya tiene una declaración del IGTF presentada.',
+   _ => vatDeclarationFailureMessage(failure),
+ };
++
++/// El texto que firma el telefono al presentar el aporte DPP (forma 99019),
++/// tal cual lo arma el core (UTF-8, sin salto final):
++///
++/// ```text
++/// DECLARACION_DPP
++/// forma=99019
++/// periodo=<AAAAMM>
++/// empleados=<cuantos>
++/// sueldos=<declarados en centimos, o vacio>
++/// impuesto=<a pagar en centimos>
++/// llave=<Idempotency-Key>
++/// ```
++///
++/// Lleva el impuesto: lo firmado es lo que se vio; si el calculo del core
++/// cambio (la tasa, por ejemplo), el core rechaza.
++String dppDeclarationSigningIntent({
++  required String period,
++  required int employees,
++  required int? declaredSalariesCents,
++  required int taxCents,
++  required String idempotencyKey,
++}) => [
++  'DECLARACION_DPP',
++  'forma=99019',
++  'periodo=$period',
++  'empleados=$employees',
++  'sueldos=${declaredSalariesCents ?? ''}',
++  'impuesto=$taxCents',
++  'llave=$idempotencyKey',
++].join('\n');
++
++/// El texto para el contribuyente de un fallo al presentar el aporte DPP.
++/// Los codigos que no son del DPP salen como en
++/// [vatDeclarationFailureMessage].
++String dppDeclarationFailureMessage(Failure failure) => switch (failure.code) {
++  'MES_NO_TERMINADO' =>
++    'El mes todavía no termina: el aporte se declara cuando cierra.',
++  'IMPUESTO_MENOR_AL_MINIMO' =>
++    'El monto a pagar debe ser al menos Bs. 1 para registrar la declaración.',
++  'MONTO_DESACTUALIZADO' =>
++    'El cálculo cambió (por ejemplo, la tasa del día). Vuelve a calcular y '
++        'revisa el aporte.',
++  'DECLARACION_YA_PRESENTADA' => 'Ese mes ya tiene la declaración presentada.',
++  _ => vatDeclarationFailureMessage(failure),
++};
++
++/// Los meses que ofrece la pantalla del aporte DPP: los [count] anteriores
++/// al mes de [now], del mas reciente al mas antiguo (`AAAAMM`). Solo es la
++/// lista que se ve: si un mes se puede declarar lo dice el core.
++List<String> dppPeriods(DateTime now, {int count = 6}) => [
++  for (var back = 1; back <= count; back++)
++    () {
++      final month = DateTime(now.year, now.month - back);
++      return '${month.year}${month.month.toString().padLeft(2, '0')}';
++    }(),
++];
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.dart b/lib/features/invoicing/presentation/declarations_notifier.dart
+index 9ae9bc4..af02254 100644
+--- a/lib/features/invoicing/presentation/declarations_notifier.dart
++++ b/lib/features/invoicing/presentation/declarations_notifier.dart
+@@ -4,6 +4,7 @@ import 'package:seniat/core/error/failure.dart';
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/data/declarations_api.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+@@ -375,3 +376,151 @@ class IgtfDeclarationNotifier extends _$IgtfDeclarationNotifier {
+     }
+   }
+ }
++
++/// Si el core ofrece el aporte DPP (forma 99019): responde para el mes
++/// anterior. Un fallo o un 404 cuentan como que no: es solo para mostrar u
++/// ocultar el acceso.
++@Riverpod(retry: _noAutoRetry)
++Future<bool> dppAvailable(Ref ref) async {
++  try {
++    final period = dppPeriods(DateTime.now(), count: 1).first;
++    return await ref.watch(dppDeclarationProvider(period).future) != null;
++  } on Object {
++    return false;
++  }
++}
++
++/// El calculo del core del aporte DPP para [employees] empleados (y, si se
++/// dan, [declaredSalariesCents]) en el mes [period].
++@Riverpod(retry: _noAutoRetry)
++Future<DppCalculation> dppCalculation(
++  Ref ref,
++  String period,
++  int employees,
++  int? declaredSalariesCents,
++) async {
++  requireInvoicingAccount(ref);
++  return switch (await ref
++      .watch(declarationsRepositoryProvider)
++      .calculateDpp(
++        period: period,
++        employees: employees,
++        declaredSalariesCents: declaredSalariesCents,
++      )) {
++    Success(:final value) => value,
++    Error(:final failure) => throw FailureException(
++      ValidationFailure(
++        message: dppDeclarationFailureMessage(failure),
++        code: failure.code,
++      ),
++    ),
++  };
++}
++
++/// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++/// con [present], la presentacion firmada. `null` si el core todavia no
++/// publica el servicio.
++@Riverpod(retry: _noAutoRetry)
++class DppDeclarationNotifier extends _$DppDeclarationNotifier {
++  /// Una llave por solicitud (cifras): un reintento tras un fallo la reusa y
++  /// otra cifra estrena otra.
++  String? _idempotencyKey;
++  String? _keyScope;
++
++  @override
++  Future<DppDeclarationState?> build(String period) async {
++    requireInvoicingAccount(ref);
++    return switch (await ref
++        .watch(declarationsRepositoryProvider)
++        .dpp(period)) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(failure),
++    };
++  }
++
++  /// Pide la biometria del sistema antes de firmar.
++  Future<String?> confirmBiometrics() => confirmBiometricsBeforeSigning(
++    ref,
++    reason: 'Confirma que eres tú para firmar la declaración del aporte DPP',
++  );
++
++  /// Firma y presenta la forma 99019 con los [employees] empleados, los
++  /// [declaredSalariesCents] y el impuesto [taxCents] que se vieron. Con la
++  /// llave del telefono se firma `dppDeclarationSigningIntent`; si no,
++  /// autoriza la clave [key], que no se guarda.
++  ///
++  /// Al presentarse deja la declaracion en el estado y devuelve
++  /// `SignAccepted`. Si cambio el calculo o ya estaba presentada, recarga.
++  Future<SignResult> present({
++    required int employees,
++    required int? declaredSalariesCents,
++    required int taxCents,
++    required String key,
++  }) async {
++    final period = this.period;
++    final scope = '$employees|$declaredSalariesCents|$taxCents';
++    if (_keyScope != scope) _idempotencyKey = null;
++    _keyScope = scope;
++    final usedKey = _idempotencyKey ??= newIdempotencyKey();
++    final ConversionAuthorization authorization;
++    switch (await conversionAuthorization(
++      ref,
++      key: key,
++      fingerprint: dppDeclarationSigningIntent(
++        period: period,
++        employees: employees,
++        declaredSalariesCents: declaredSalariesCents,
++        taxCents: taxCents,
++        idempotencyKey: usedKey,
++      ),
++      reconfirmReason:
++          'Confirma que eres tú para firmar la declaración del aporte DPP',
++      prompt: const SigningKeyPrompt(
++        title: 'Firmar la declaración del aporte DPP',
++        subtitle: 'Confirma que eres tú con tu huella o tu rostro',
++      ),
++    )) {
++      case Success(:final value):
++        authorization = value;
++      case Error(:final failure):
++        return SignFailed(failure.message);
++    }
++    final result = await ref
++        .read(declarationsRepositoryProvider)
++        .presentDpp(
++          period: period,
++          employees: employees,
++          declaredSalariesCents: declaredSalariesCents,
++          taxCents: taxCents,
++          authorization: authorization,
++          idempotencyKey: usedKey,
++        );
++    switch (result) {
++      case Success(:final value):
++        _idempotencyKey = null;
++        _keyScope = null;
++        state = AsyncData(
++          (state.value ?? DppDeclarationState(period: period)).presented(value),
++        );
++        return const SignAccepted();
++      case Error(:final failure):
++        onSigningFailure(ref, failure);
++        if (failure.code == 'DECLARACION_YA_PRESENTADA' ||
++            failure.code == 'MONTO_DESACTUALIZADO') {
++          ref.invalidateSelf();
++        }
++        final detail = signingErrorDetail(failure.cause);
++        return switch (failure.code) {
++          'PIN_INVALIDO' => SignWrongKey(
++            message: failure.message,
++            attemptsLeft: detail?.attemptsLeft,
++          ),
++          'PIN_BLOQUEADO' => SignLocked(
++            message: failure.message,
++            until: detail?.lockedUntil,
++          ),
++          _ => SignFailed(dppDeclarationFailureMessage(failure)),
++        };
++    }
++  }
++}
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.g.dart b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+index 9174959..ad8c18e 100644
+--- a/lib/features/invoicing/presentation/declarations_notifier.g.dart
++++ b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+@@ -451,3 +451,266 @@ abstract class _$IgtfDeclarationNotifier
+     element.handleCreate(ref, () => build(_$args.$1, _$args.$2));
+   }
+ }
++
++/// Si el core ofrece el aporte DPP (forma 99019): responde para el mes
++/// anterior. Un fallo o un 404 cuentan como que no: es solo para mostrar u
++/// ocultar el acceso.
++
++@ProviderFor(dppAvailable)
++final dppAvailableProvider = DppAvailableProvider._();
++
++/// Si el core ofrece el aporte DPP (forma 99019): responde para el mes
++/// anterior. Un fallo o un 404 cuentan como que no: es solo para mostrar u
++/// ocultar el acceso.
++
++final class DppAvailableProvider
++    extends $FunctionalProvider<AsyncValue<bool>, bool, FutureOr<bool>>
++    with $FutureModifier<bool>, $FutureProvider<bool> {
++  /// Si el core ofrece el aporte DPP (forma 99019): responde para el mes
++  /// anterior. Un fallo o un 404 cuentan como que no: es solo para mostrar u
++  /// ocultar el acceso.
++  DppAvailableProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: _noAutoRetry,
++        name: r'dppAvailableProvider',
++        isAutoDispose: true,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$dppAvailableHash();
++
++  @$internal
++  @override
++  $FutureProviderElement<bool> $createElement($ProviderPointer pointer) =>
++      $FutureProviderElement(pointer);
++
++  @override
++  FutureOr<bool> create(Ref ref) {
++    return dppAvailable(ref);
++  }
++}
++
++String _$dppAvailableHash() => r'81378a065ace3dc924ab2216dc1d37005ee450f1';
++
++/// El calculo del core del aporte DPP para [employees] empleados (y, si se
++/// dan, [declaredSalariesCents]) en el mes [period].
++
++@ProviderFor(dppCalculation)
++final dppCalculationProvider = DppCalculationFamily._();
++
++/// El calculo del core del aporte DPP para [employees] empleados (y, si se
++/// dan, [declaredSalariesCents]) en el mes [period].
++
++final class DppCalculationProvider
++    extends
++        $FunctionalProvider<
++          AsyncValue<DppCalculation>,
++          DppCalculation,
++          FutureOr<DppCalculation>
++        >
++    with $FutureModifier<DppCalculation>, $FutureProvider<DppCalculation> {
++  /// El calculo del core del aporte DPP para [employees] empleados (y, si se
++  /// dan, [declaredSalariesCents]) en el mes [period].
++  DppCalculationProvider._({
++    required DppCalculationFamily super.from,
++    required (String, int, int?) super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'dppCalculationProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$dppCalculationHash();
++
++  @override
++  String toString() {
++    return r'dppCalculationProvider'
++        ''
++        '$argument';
++  }
++
++  @$internal
++  @override
++  $FutureProviderElement<DppCalculation> $createElement(
++    $ProviderPointer pointer,
++  ) => $FutureProviderElement(pointer);
++
++  @override
++  FutureOr<DppCalculation> create(Ref ref) {
++    final argument = this.argument as (String, int, int?);
++    return dppCalculation(ref, argument.$1, argument.$2, argument.$3);
++  }
++
++  @override
++  bool operator ==(Object other) {
++    return other is DppCalculationProvider && other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$dppCalculationHash() => r'601c2b0bef17b31e5319e43e817a97ac8905e531';
++
++/// El calculo del core del aporte DPP para [employees] empleados (y, si se
++/// dan, [declaredSalariesCents]) en el mes [period].
++
++final class DppCalculationFamily extends $Family
++    with
++        $FunctionalFamilyOverride<
++          FutureOr<DppCalculation>,
++          (String, int, int?)
++        > {
++  DppCalculationFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'dppCalculationProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// El calculo del core del aporte DPP para [employees] empleados (y, si se
++  /// dan, [declaredSalariesCents]) en el mes [period].
++
++  DppCalculationProvider call(
++    String period,
++    int employees,
++    int? declaredSalariesCents,
++  ) => DppCalculationProvider._(
++    argument: (period, employees, declaredSalariesCents),
++    from: this,
++  );
++
++  @override
++  String toString() => r'dppCalculationProvider';
++}
++
++/// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++/// con [present], la presentacion firmada. `null` si el core todavia no
++/// publica el servicio.
++
++@ProviderFor(DppDeclarationNotifier)
++final dppDeclarationProvider = DppDeclarationNotifierFamily._();
++
++/// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++/// con [present], la presentacion firmada. `null` si el core todavia no
++/// publica el servicio.
++final class DppDeclarationNotifierProvider
++    extends
++        $AsyncNotifierProvider<DppDeclarationNotifier, DppDeclarationState?> {
++  /// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++  /// con [present], la presentacion firmada. `null` si el core todavia no
++  /// publica el servicio.
++  DppDeclarationNotifierProvider._({
++    required DppDeclarationNotifierFamily super.from,
++    required String super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'dppDeclarationProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$dppDeclarationNotifierHash();
++
++  @override
++  String toString() {
++    return r'dppDeclarationProvider'
++        ''
++        '($argument)';
++  }
++
++  @$internal
++  @override
++  DppDeclarationNotifier create() => DppDeclarationNotifier();
++
++  @override
++  bool operator ==(Object other) {
++    return other is DppDeclarationNotifierProvider &&
++        other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$dppDeclarationNotifierHash() =>
++    r'5bc26822329e6784f6374f76d2f160a53c10a802';
++
++/// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++/// con [present], la presentacion firmada. `null` si el core todavia no
++/// publica el servicio.
++
++final class DppDeclarationNotifierFamily extends $Family
++    with
++        $ClassFamilyOverride<
++          DppDeclarationNotifier,
++          AsyncValue<DppDeclarationState?>,
++          DppDeclarationState?,
++          FutureOr<DppDeclarationState?>,
++          String
++        > {
++  DppDeclarationNotifierFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'dppDeclarationProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++  /// con [present], la presentacion firmada. `null` si el core todavia no
++  /// publica el servicio.
++
++  DppDeclarationNotifierProvider call(String period) =>
++      DppDeclarationNotifierProvider._(argument: period, from: this);
++
++  @override
++  String toString() => r'dppDeclarationProvider';
++}
++
++/// La declaracion del aporte DPP de un mes: lo que el core dice de ella y,
++/// con [present], la presentacion firmada. `null` si el core todavia no
++/// publica el servicio.
++
++abstract class _$DppDeclarationNotifier
++    extends $AsyncNotifier<DppDeclarationState?> {
++  late final _$args = ref.$arg as String;
++  String get period => _$args;
++
++  FutureOr<DppDeclarationState?> build(String period);
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref =
++        this.ref
++            as $Ref<AsyncValue<DppDeclarationState?>, DppDeclarationState?>;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<
++                AsyncValue<DppDeclarationState?>,
++                DppDeclarationState?
++              >,
++              AsyncValue<DppDeclarationState?>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, () => build(_$args));
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/dpp_declaration_screen.dart b/lib/features/invoicing/presentation/screens/dpp_declaration_screen.dart
+new file mode 100644
+index 0000000..ee0af18
+--- /dev/null
++++ b/lib/features/invoicing/presentation/screens/dpp_declaration_screen.dart
+@@ -0,0 +1,330 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/async/single_flight.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/app_text_field.dart';
++import 'package:seniat/core/widgets/empty_state_view.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/books_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/screens/withholding_screen.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/book_period_field.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/sign_sheet.dart';
++
++/// Aporte DPP (forma 99019, Impuesto para la Proteccion de las Pensiones):
++/// se elige el mes, se escribe el numero de empleados (y, si se quiere, los
++/// sueldos declarados), la pantalla muestra el calculo que devuelve el core
++/// (base minima, base imponible, alicuota e impuesto) y «Presentar la
++/// declaración» firma con la hoja compartida ([SignSheet]).
++///
++/// La app no calcula nada ni decide si el mes se puede declarar: lo dice el
++/// core. Sin servicio lo explica en vez de ofrecer nada.
++///
++/// No navega: [onBack] vuelve.
++class DppDeclarationScreen extends ConsumerStatefulWidget {
++  /// Crea la pantalla.
++  const DppDeclarationScreen({
++    super.key,
++    this.onBack,
++    this.now = DateTime.now,
++  });
++
++  /// Que hacer al volver. Sin callback, no se dibuja el boton.
++  final VoidCallback? onBack;
++
++  /// El reloj: decide cuales meses se ofrecen. Los tests lo fijan.
++  final DateTime Function() now;
++
++  @override
++  ConsumerState<DppDeclarationScreen> createState() =>
++      _DppDeclarationScreenState();
++}
++
++class _DppDeclarationScreenState extends ConsumerState<DppDeclarationScreen> {
++  /// Evita abrir dos hojas de firma con un doble toque.
++  final SingleFlight _signing = SingleFlight();
++
++  final TextEditingController _employees = TextEditingController();
++  final TextEditingController _salaries = TextEditingController();
++
++  late String _period = dppPeriods(widget.now()).first;
++  int? _salariesCents;
++
++  /// Lo que se pidio calcular (empleados y sueldos), o `null` si se edito
++  /// algo despues y hay que calcular otra vez.
++  ({int employees, int? salaries})? _query;
++
++  @override
++  void dispose() {
++    _employees.dispose();
++    _salaries.dispose();
++    super.dispose();
++  }
++
++  int? get _employeeCount => int.tryParse(_employees.text.trim());
++
++  void _calculate() {
++    final employees = _employeeCount;
++    if (employees == null || employees <= 0) return;
++    setState(() => _query = (employees: employees, salaries: _salariesCents));
++  }
++
++  Future<void> _present(DppCalculation calculation) async {
++    final notifier = ref.read(dppDeclarationProvider(_period).notifier);
++    final device = await settleHasDeviceCertificate(
++      ref.read(hasDeviceCertificateProvider.future),
++    );
++    if (!mounted) return;
++    await SignSheet.show(
++      context,
++      requiresKey: !device,
++      title: 'Firmar la declaración del aporte DPP',
++      rows: [
++        ('Declaración', 'Aporte DPP · forma 99019'),
++        ('Mes', periodName(_period)),
++        ('Empleados', '${calculation.employees}'),
++        ('Base imponible', formatCents(calculation.taxableBaseCents)),
++        ('Impuesto a pagar', formatCents(calculation.taxCents)),
++      ],
++      onBiometrics: notifier.confirmBiometrics,
++      onSign: (key) => notifier.present(
++        employees: calculation.employees,
++        declaredSalariesCents: calculation.declaredSalariesCents,
++        taxCents: calculation.taxCents,
++        key: key,
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final async = ref.watch(dppDeclarationProvider(_period));
++    return withholdingFrame(
++      onBack: widget.onBack,
++      processName: 'Aporte DPP',
++      title: 'Aporte DPP',
++      subtitle: 'Forma 99019 · Protección de las pensiones',
++      children: [
++        BookPeriodField(
++          options: [
++            for (final period in dppPeriods(widget.now()))
++              BookPeriodOption(
++                period: period,
++                state: PeriodState.open,
++                ended: true,
++              ),
++          ],
++          selected: _period,
++          onChanged: (value) => setState(() {
++            _period = value;
++            _query = null;
++          }),
++        ),
++        ...switch (async) {
++          AsyncData(:final value) when value != null => _body(value),
++          AsyncData() => const [
++            EmptyStateView(
++              key: Key('dpp_unavailable'),
++              icon: LucideIcons.cloudOff,
++              iconColor: AppColors.neutral500,
++              title: 'Todavía no disponible',
++              message: 'El aporte DPP aún no está habilitado en tu cuenta.',
++            ),
++          ],
++          AsyncError(:final error) => [
++            EmptyStateView(
++              icon: LucideIcons.cloudOff,
++              iconColor: AppColors.error,
++              title: 'No pudimos cargar el mes',
++              message: failureOf(error).message,
++            ),
++            AppButton.primary(
++              key: const Key('dpp_retry'),
++              label: 'Reintentar',
++              onPressed: () => ref.invalidate(dppDeclarationProvider(_period)),
++            ),
++          ],
++          _ => const [
++            Center(key: Key('dpp_loading'), child: CircularProgressIndicator()),
++          ],
++        },
++      ],
++    );
++  }
++
++  List<Widget> _body(DppDeclarationState state) {
++    final declaration = state.declaration;
++    if (declaration != null) {
++      return [
++        if (state.justPresented)
++          const InfoBanner.success(
++            key: Key('dpp_presented'),
++            title: 'Declaración presentada',
++            message: 'La firmamos con tu certificado y quedó registrada.',
++          ),
++        NoteFacts(
++          key: const Key('dpp_facts'),
++          [
++            ('Estado', declaration.status.label),
++            if (declaration.formNumber case final number?)
++              ('Planilla Nº', number),
++            ('Presentada', formatShortDate(declaration.submittedAt)),
++            ('Impuesto a pagar', formatCents(declaration.amountCents)),
++          ],
++          strongLast: true,
++        ),
++      ];
++    }
++    if (!state.canPresent) {
++      return [
++        InfoBanner.info(
++          key: const Key('dpp_reason'),
++          title: 'Todavía no se puede presentar',
++          message: state.reason ?? 'El core no permite declarar este mes.',
++        ),
++      ];
++    }
++    final query = _query;
++    return [
++      if (state.late)
++        const InfoBanner.warning(
++          key: Key('dpp_late'),
++          title: 'Declaración extemporánea',
++          message:
++              'El plazo de este mes ya pasó. El SENIAT lo registra como '
++              'extemporánea.',
++        ),
++      AppTextField(
++        key: const Key('dpp_employees'),
++        label: 'Número de empleados',
++        controller: _employees,
++        keyboardType: TextInputType.number,
++        inputFormatters: [
++          FilteringTextInputFormatter.digitsOnly,
++          LengthLimitingTextInputFormatter(6),
++        ],
++        onChanged: (_) => setState(() => _query = null),
++      ),
++      ContingencyMoneyField(
++        key: const Key('dpp_salaries'),
++        label: 'Sueldos declarados (opcional)',
++        helperText: 'Si lo dejas vacío, se usa la base mínima.',
++        controller: _salaries,
++        onChanged: (cents) => setState(() {
++          _salariesCents = cents == 0 ? null : cents;
++          _query = null;
++        }),
++      ),
++      AppButton.secondary(
++        key: const Key('dpp_calculate'),
++        label: 'Calcular el aporte',
++        icon: LucideIcons.fileText,
++        onPressed: (_employeeCount ?? 0) > 0 ? _calculate : null,
++      ),
++      if (query != null)
++        _Calculation(
++          period: _period,
++          employees: query.employees,
++          salaries: query.salaries,
++          onPresent: (calculation) =>
++              unawaited(_signing.run(() => _present(calculation))),
++        ),
++    ];
++  }
++}
++
++class _Calculation extends ConsumerWidget {
++  const _Calculation({
++    required this.period,
++    required this.employees,
++    required this.salaries,
++    required this.onPresent,
++  });
++
++  final String period;
++  final int employees;
++  final int? salaries;
++  final ValueChanged<DppCalculation> onPresent;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final async = ref.watch(
++      dppCalculationProvider(period, employees, salaries),
++    );
++    return switch (async) {
++      AsyncData(:final value) => Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        spacing: 12,
++        children: [
++          const Text('Cómo se calcula', style: AppTypography.sectionTitle),
++          NoteFacts(
++            key: const Key('dpp_calculation'),
++            [
++              (
++                'Salario mínimo',
++                '${value.currency} ${_number(value.minimumWageForeign)}',
++              ),
++              ('Tasa de cambio', 'Bs. ${_number(value.exchangeRate)}'),
++              ('Empleados', '${value.employees}'),
++              ('Base mínima', formatCents(value.minimumBaseCents)),
++              (
++                'Sueldos declarados',
++                value.declaredSalariesCents == null
++                    ? 'Igual a la base mínima'
++                    : formatCents(value.declaredSalariesCents!),
++              ),
++              (
++                'Base imponible (la mayor)',
++                formatCents(value.taxableBaseCents),
++              ),
++              ('Alícuota', '${_number(value.ratePercent)} %'),
++              ('Impuesto a pagar', formatCents(value.taxCents)),
++            ],
++            strongLast: true,
++          ),
++          if (value.reason case final reason?)
++            InfoBanner.warning(
++              key: const Key('dpp_calculation_reason'),
++              title: 'No se puede presentar',
++              message: reason,
++            )
++          else
++            AppButton.primary(
++              key: const Key('dpp_present'),
++              label: 'Presentar la declaración',
++              icon: LucideIcons.shieldCheck,
++              onPressed: () => onPresent(value),
++            ),
++        ],
++      ),
++      AsyncError(:final error) => InfoBanner.error(
++        key: const Key('dpp_calculation_error'),
++        title: 'No pudimos calcular',
++        message: failureOf(error).message,
++      ),
++      _ => const Center(
++        key: Key('dpp_calculating'),
++        child: CircularProgressIndicator(),
++      ),
++    };
++  }
++
++  /// `3` es «3»; `0.5`, «0,5».
++  static String _number(num value) =>
++      (value % 1 == 0 ? '${value.toInt()}' : '$value').replaceAll('.', ',');
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_screen.dart
+index 6125ffc..298e8b9 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_screen.dart
+@@ -68,6 +68,7 @@ class InvoicingScreen extends ConsumerWidget {
+     this.onDocument,
+     this.onWithholdings,
+     this.onDispatches,
++    this.onDpp,
+     this.now = DateTime.now,
+   });
+ 
+@@ -110,6 +111,10 @@ class InvoicingScreen extends ConsumerWidget {
+   /// Ordenes de entrega y guias de despacho (11/12).
+   final VoidCallback? onDispatches;
+ 
++  /// «Aporte DPP» (forma 99019). Sin callback, el acceso no se dibuja: el
++  /// router lo pasa solo si el core ofrece la declaracion.
++  final VoidCallback? onDpp;
++
+   /// El reloj: decide cual es «el mes en curso». Los tests lo fijan.
+   final DateTime Function() now;
+ 
+@@ -307,6 +312,14 @@ class InvoicingScreen extends ConsumerWidget {
+               title: 'Despachos',
+               onTap: canIssue ? onDispatches : null,
+             ),
++            // El aporte DPP no es de facturacion pero se declara aqui: lo
++            // ofrece el core solo a quien lo debe.
++            if (onDpp != null)
++              QuickAccessItem(
++                icon: LucideIcons.landmark,
++                title: 'Aporte DPP',
++                onTap: onDpp,
++              ),
+           ],
+         ),
+         const SizedBox(height: AppSpacing.xl),
+diff --git a/test/features/invoicing/declarations_test_support.dart b/test/features/invoicing/declarations_test_support.dart
+index bce8a41..5da71eb 100644
+--- a/test/features/invoicing/declarations_test_support.dart
++++ b/test/features/invoicing/declarations_test_support.dart
+@@ -1,5 +1,6 @@
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/igtf_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+@@ -15,6 +16,12 @@ class FakeDeclarations implements DeclarationsRepository {
+   /// Lo que responde la consulta de la forma 35.
+   WithholdingDeclarationState? currentWithholdings;
+ 
++  /// Lo que responde la consulta del DPP.
++  DppDeclarationState? currentDpp;
++
++  /// Lo que responde el calculo del DPP.
++  DppCalculation? dppResult;
++
+   /// Lo que responde la consulta del IGTF.
+   IgtfDeclarationState? currentIgtf;
+ 
+@@ -46,6 +53,44 @@ class FakeDeclarations implements DeclarationsRepository {
+     return answers.removeAt(0);
+   }
+ 
++  @override
++  Future<Result<DppDeclarationState?>> dpp(String period) async =>
++      Success(currentDpp);
++
++  @override
++  Future<Result<DppCalculation>> calculateDpp({
++    required String period,
++    required int employees,
++    int? declaredSalariesCents,
++  }) async {
++    calls.add({
++      'calc': true,
++      'employees': employees,
++      'salaries': declaredSalariesCents,
++    });
++    return Success(dppResult!);
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentDpp({
++    required String period,
++    required int employees,
++    required int? declaredSalariesCents,
++    required int taxCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'period': period,
++      'employees': employees,
++      'salaries': declaredSalariesCents,
++      'taxCents': taxCents,
++      'authorization': authorization,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++
+   @override
+   Future<Result<IgtfDeclarationState?>> igtf(
+     String period,
+diff --git a/test/features/invoicing/dpp_declaration_test.dart b/test/features/invoicing/dpp_declaration_test.dart
+new file mode 100644
+index 0000000..7b17317
+--- /dev/null
++++ b/test/features/invoicing/dpp_declaration_test.dart
+@@ -0,0 +1,528 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/features/invoicing/data/declarations_api.dart';
++import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/dpp_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/dpp_declaration_screen.dart';
++
++import '../../support/fake_signing_key_service.dart';
++import 'declarations_test_support.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++final _declaration = VatDeclaration(
++  id: 'g-1',
++  period: '202611',
++  status: VatDeclarationStatus.pendingPayment,
++  amountCents: 219059,
++  submittedAt: DateTime(2026, 12, 19),
++  formNumber: '99019-202611-000001',
++);
++
++const _calculation = DppCalculation(
++  currency: 'USD',
++  minimumWageForeign: 130,
++  exchangeRate: 62.41,
++  employees: 3,
++  minimumBaseCents: 2433990,
++  taxableBaseCents: 2433990,
++  ratePercent: 9,
++  taxCents: 219059,
++);
++
++const _ready = DppDeclarationState(period: '202611', canPresent: true);
++
++const _account = InvoicingAccount(taxId: 'V123456789', name: 'MARIANA SALAS');
++
++final _now = DateTime(2026, 12, 19);
++
++void main() {
++  group('los meses que se ofrecen', () {
++    test('son los anteriores al actual, del mas reciente al mas antiguo', () {
++      expect(dppPeriods(DateTime(2026, 12, 19), count: 3), [
++        '202611',
++        '202610',
++        '202609',
++      ]);
++    });
++
++    test('cruzan el cambio de año', () {
++      expect(dppPeriods(DateTime(2027, 2), count: 3), [
++        '202701',
++        '202612',
++        '202611',
++      ]);
++    });
++  });
++
++  group('la intencion que se firma', () {
++    String intent({int? salaries, int cents = 219059}) =>
++        dppDeclarationSigningIntent(
++          period: '202611',
++          employees: 3,
++          declaredSalariesCents: salaries,
++          taxCents: cents,
++          idempotencyKey: 'k-1',
++        );
++
++    test('lleva mes, empleados, sueldos (o vacio), impuesto y llave', () {
++      expect(
++        intent(),
++        'DECLARACION_DPP\nforma=99019\nperiodo=202611\nempleados=3\n'
++        'sueldos=\nimpuesto=219059\nllave=k-1',
++      );
++      expect(intent(salaries: 5000000), contains('sueldos=5000000'));
++    });
++
++    test('otro impuesto es otro texto', () {
++      expect(intent(cents: 1), isNot(intent()));
++    });
++  });
++
++  group('los fallos al presentar el aporte DPP', () {
++    String message(String code) => dppDeclarationFailureMessage(
++      ValidationFailure(message: 'del core', code: code),
++    );
++
++    test('los del DPP se explican', () {
++      expect(message('MES_NO_TERMINADO'), contains('todavía no termina'));
++      expect(message('IMPUESTO_MENOR_AL_MINIMO'), contains('Bs. 1'));
++      expect(message('MONTO_DESACTUALIZADO'), contains('calcular'));
++      expect(message('DECLARACION_YA_PRESENTADA'), contains('ya tiene'));
++    });
++
++    test('los de la firma caen en los del IVA y el resto sale tal cual', () {
++      expect(message('CERTIFICADO_REQUERIDO'), contains('certificado'));
++      expect(message('OTRO'), 'del core');
++    });
++  });
++
++  group('VatDeclarationDto DPP', () {
++    test('lee el estado del mes', () {
++      final state = VatDeclarationDto.dpp({
++        'periodo': '202611',
++        'puedePresentar': true,
++        'extemporanea': true,
++      }, '202611');
++
++      expect(state.canPresent, isTrue);
++      expect(state.late, isTrue);
++      expect(state.declaration, isNull);
++    });
++
++    test('lee el calculo con sueldos y motivo', () {
++      final calculation = VatDeclarationDto.dppCalculation({
++        'moneda': 'USD',
++        'salarioMinimoDivisa': 130,
++        'tasaCambio': 62.41,
++        'numeroEmpleados': 3,
++        'baseMinima': 24339.9,
++        'sueldosDeclarados': 50000,
++        'baseImponible': 50000,
++        'alicuota': 9,
++        'impuesto': 4500,
++        'motivo': 'x',
++      });
++
++      expect(calculation.minimumBaseCents, 2433990);
++      expect(calculation.declaredSalariesCents, 5000000);
++      expect(calculation.taxCents, 450000);
++      expect(calculation.reason, 'x');
++    });
++  });
++
++  group('DeclarationsApi DPP', () {
++    late _MockDio dio;
++    late DeclarationsApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = DeclarationsApi(dio);
++    });
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: DeclarationPaths.dpp),
++    );
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: DeclarationPaths.dpp);
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.dpp,
++          queryParameters: {'periodo': '202611'},
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.dpp('202611');
++
++      expect((result as Success<DppDeclarationState?>).value, isNull);
++    });
++
++    test('un mes con formato raro no sale a la red', () async {
++      final result = await api.dpp('2026-11');
++
++      expect(result, isA<Error<DppDeclarationState?>>());
++      verifyNever(() => dio.get<Map<String, dynamic>>(any()));
++    });
++
++    test('calcula con empleados y, si se dan, sueldos en bolivares', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.dppCalculation,
++          data: any(named: 'data'),
++        ),
++      ).thenAnswer(
++        (_) async => ok({
++          'moneda': 'USD',
++          'salarioMinimoDivisa': 130,
++          'tasaCambio': 62.41,
++          'numeroEmpleados': 3,
++          'baseMinima': 24339.9,
++          'baseImponible': 24339.9,
++          'alicuota': 9,
++          'impuesto': 2190.59,
++        }),
++      );
++
++      final result = await api.calculateDpp(
++        period: '202611',
++        employees: 3,
++        declaredSalariesCents: 5000000,
++      );
++
++      expect((result as Success<DppCalculation>).value.taxCents, 219059);
++      final data = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.dppCalculation,
++          data: captureAny(named: 'data'),
++        ),
++      ).captured.single;
++      expect(data, {
++        'periodo': '202611',
++        'numeroEmpleados': 3,
++        'sueldosDeclarados': 50000.0,
++      });
++    });
++
++    test('presenta con cifras, clave y llave de idempotencia', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.dpp,
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer(
++        (_) async => ok({
++          'id': 'g-1',
++          'periodo': '202611',
++          'estado': 'PENDIENTE_PAGO',
++          'montoAPagar': 2190.59,
++          'fechaPresentacion': '2026-12-19T10:00:00-04:00',
++        }),
++      );
++
++      final result = await api.presentDpp(
++        period: '202611',
++        employees: 3,
++        declaredSalariesCents: null,
++        taxCents: 219059,
++        authorization: const ConversionAuthorization.key('Clave-123'),
++        idempotencyKey: 'k-1',
++      );
++
++      expect((result as Success<VatDeclaration>).value.id, 'g-1');
++      final captured = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.dpp,
++          data: captureAny(named: 'data'),
++          options: captureAny(named: 'options'),
++        ),
++      ).captured;
++      expect(captured[0], {
++        'periodo': '202611',
++        'numeroEmpleados': 3,
++        'impuesto': 2190.59,
++        'pin': 'Clave-123',
++      });
++      expect(
++        (captured[1] as Options).headers,
++        containsPair('Idempotency-Key', 'k-1'),
++      );
++    });
++  });
++
++  group('DppDeclarationNotifier', () {
++    late FakeDeclarations repository;
++    late ProviderContainer container;
++
++    setUp(() {
++      repository = FakeDeclarations()..currentDpp = _ready;
++      container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      container.listen(dppDeclarationProvider('202611'), (_, _) {});
++    });
++
++    Future<SignResult> present({int cents = 219059}) => container
++        .read(dppDeclarationProvider('202611').notifier)
++        .present(
++          employees: 3,
++          declaredSalariesCents: null,
++          taxCents: cents,
++          key: 'Clave',
++        );
++
++    test('presentar deja la declaracion en el estado', () async {
++      await container.read(dppDeclarationProvider('202611').future);
++      repository.answers.add(Success(_declaration));
++
++      final result = await present();
++
++      expect(result, isA<SignAccepted>());
++      expect(repository.calls.single['taxCents'], 219059);
++      final state = container.read(dppDeclarationProvider('202611')).value!;
++      expect(state.declaration!.formNumber, '99019-202611-000001');
++      expect(state.justPresented, isTrue);
++    });
++
++    test('un reintento reusa la llave; otro impuesto estrena otra', () async {
++      await container.read(dppDeclarationProvider('202611').future);
++      const wrong = ValidationFailure(message: 'x', code: 'PIN_INVALIDO');
++      repository.answers.addAll([
++        const Error(wrong),
++        const Error(wrong),
++        const Error(wrong),
++      ]);
++
++      await present();
++      await present();
++      await present(cents: 100);
++
++      final used = [for (final c in repository.calls) c['idempotencyKey']];
++      expect(used[0], used[1]);
++      expect(used[2], isNot(used[0]));
++    });
++
++    test(
++      'MONTO_DESACTUALIZADO se explica en palabras del contribuyente',
++      () async {
++        await container.read(dppDeclarationProvider('202611').future);
++        repository.answers.add(
++          const Error(
++            ValidationFailure(message: 'x', code: 'MONTO_DESACTUALIZADO'),
++          ),
++        );
++
++        final result = await present();
++
++        expect((result as SignFailed).message, contains('calcular'));
++      },
++    );
++
++    test('dppAvailable es true solo si el core responde', () async {
++      expect(await container.read(dppAvailableProvider.future), isTrue);
++    });
++  });
++
++  group('DppDeclarationScreen', () {
++    late FakeDeclarations repository;
++
++    Future<void> pump(WidgetTester tester) async {
++      tester.view.physicalSize = const Size(400, 2400);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.reset);
++      final container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: DppDeclarationScreen(now: () => _now),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    Future<void> tap(WidgetTester tester, String key) async {
++      await tester.ensureVisible(find.byKey(Key(key)));
++      await tester.tap(find.byKey(Key(key)));
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() => repository = FakeDeclarations());
++
++    testWidgets('sin servicio en el core lo dice', (tester) async {
++      await pump(tester);
++
++      expect(find.byKey(const Key('dpp_unavailable')), findsOneWidget);
++      expect(find.text('Retención de IVA'), findsNothing);
++    });
++
++    testWidgets('empleados, calculo del core y firma', (tester) async {
++      repository
++        ..currentDpp = _ready
++        ..dppResult = _calculation
++        ..answers.add(Success(_declaration));
++      await pump(tester);
++      expect(find.byKey(const Key('dpp_calculate')), findsOneWidget);
++
++      await tester.enterText(find.byKey(const Key('dpp_employees')), '3');
++      await tester.pumpAndSettle();
++      await tap(tester, 'dpp_calculate');
++
++      expect(find.byKey(const Key('dpp_calculation')), findsOneWidget);
++      expect(find.text('Bs. 2.190,59'), findsOneWidget);
++      expect(find.text('9 %'), findsOneWidget);
++      expect(
++        repository.calls.where((c) => c['calc'] == true).single['employees'],
++        3,
++      );
++
++      await tap(tester, 'dpp_present');
++      expect(
++        find.text('Firmar la declaración del aporte DPP'),
++        findsOneWidget,
++      );
++      await tester.tap(find.byKey(const Key('sign_sheet_start')));
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byKey(const Key('sign_sheet_key')),
++        'Clave-123',
++      );
++      await tester.pump();
++      await tester.tap(find.byKey(const Key('sign_sheet_confirm')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('dpp_presented')), findsOneWidget);
++      expect(find.text('Pendiente de pago'), findsOneWidget);
++      expect(
++        repository.calls.where((c) => c['calc'] != true).single['taxCents'],
++        219059,
++      );
++    });
++
++    testWidgets('editar los empleados oculta el calculo viejo', (tester) async {
++      repository
++        ..currentDpp = _ready
++        ..dppResult = _calculation;
++      await pump(tester);
++      await tester.enterText(find.byKey(const Key('dpp_employees')), '3');
++      await tester.pumpAndSettle();
++      await tap(tester, 'dpp_calculate');
++      expect(find.byKey(const Key('dpp_calculation')), findsOneWidget);
++
++      await tester.enterText(find.byKey(const Key('dpp_employees')), '4');
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('dpp_calculation')), findsNothing);
++    });
++
++    testWidgets('sin empleados no se puede calcular', (tester) async {
++      repository.currentDpp = _ready;
++      await pump(tester);
++
++      final button = tester.widget<AppButton>(
++        find.byKey(const Key('dpp_calculate')),
++      );
++      expect(button.onPressed, isNull);
++    });
++
++    testWidgets('si el core dice que no, lo explica y no pide nada', (
++      tester,
++    ) async {
++      repository.currentDpp = const DppDeclarationState(
++        period: '202611',
++        reason: 'El mes todavía no termina.',
++      );
++      await pump(tester);
++
++      expect(find.text('El mes todavía no termina.'), findsOneWidget);
++      expect(find.byKey(const Key('dpp_employees')), findsNothing);
++    });
++
++    testWidgets('un calculo con motivo no deja firmar', (tester) async {
++      repository
++        ..currentDpp = _ready
++        ..dppResult = const DppCalculation(
++          currency: 'USD',
++          minimumWageForeign: 130,
++          exchangeRate: 62.41,
++          employees: 1,
++          minimumBaseCents: 1,
++          taxableBaseCents: 1,
++          ratePercent: 9,
++          taxCents: 0,
++          reason: 'El monto a pagar debe ser al menos Bs. 1.',
++        );
++      await pump(tester);
++      await tester.enterText(find.byKey(const Key('dpp_employees')), '1');
++      await tester.pumpAndSettle();
++      await tap(tester, 'dpp_calculate');
++
++      expect(find.byKey(const Key('dpp_calculation_reason')), findsOneWidget);
++      expect(find.byKey(const Key('dpp_present')), findsNothing);
++    });
++
++    testWidgets('un mes extemporaneo lo avisa', (tester) async {
++      repository.currentDpp = const DppDeclarationState(
++        period: '202611',
++        canPresent: true,
++        late: true,
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('dpp_late')), findsOneWidget);
++    });
++
++    testWidgets('un mes ya presentado muestra la planilla', (tester) async {
++      repository.currentDpp = DppDeclarationState(
++        period: '202611',
++        declaration: _declaration,
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('dpp_facts')), findsOneWidget);
++      expect(find.text('99019-202611-000001'), findsOneWidget);
++      expect(find.byKey(const Key('dpp_employees')), findsNothing);
++    });
++  });
++}
+diff --git a/test/features/invoicing/presentation/invoicing_screen_test.dart b/test/features/invoicing/presentation/invoicing_screen_test.dart
+index e4343f1..35231c5 100644
+--- a/test/features/invoicing/presentation/invoicing_screen_test.dart
++++ b/test/features/invoicing/presentation/invoicing_screen_test.dart
+@@ -75,6 +75,7 @@ Future<void> _pump(
+   VoidCallback? onCertificate,
+   VoidCallback? onMyCode,
+   VoidCallback? onCustomization,
++  VoidCallback? onDpp,
+   Completer<void>? hold,
+   DocumentTab initialTab = DocumentTab.issued,
+ }) async {
+@@ -139,6 +140,7 @@ Future<void> _pump(
+           onCertificate: onCertificate,
+           onMyCode: onMyCode,
+           onCustomization: onCustomization,
++          onDpp: onDpp,
+         ),
+       ),
+     ),
+@@ -265,6 +267,20 @@ void main() {
+   });
+ 
+   group('accesos', () {
++    testWidgets('«Aporte DPP» no sale si el core no lo ofrece', (tester) async {
++      await _pump(tester);
++
++      expect(find.text('Aporte DPP'), findsNothing);
++    });
++
++    testWidgets('«Aporte DPP» llama a su callback', (tester) async {
++      final calls = <String>[];
++      await _pump(tester, onDpp: () => calls.add('dpp'));
++      await tester.tap(find.text('Aporte DPP'));
++
++      expect(calls, ['dpp']);
++    });
++
+     testWidgets('cada uno llama a su callback', (tester) async {
+       final calls = <String>[];
+       await _pump(
+-- 
+2.56.1.windows.1
+

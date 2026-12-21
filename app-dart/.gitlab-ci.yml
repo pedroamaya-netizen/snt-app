@@ -1,0 +1,278 @@
+# CI de la app movil. Corre en cada merge request y en cada push a `dev`, la
+# rama de trabajo y de entregas (ver docs/releases.md). `staging` y `main` solo
+# avanzan por fast-forward a commits que ya pasaron por aca, asi que no corren.
+#
+# Que verifica: lo mismo que `make ci`, mas la nota para QA de cada MR:
+#   run-verify     en los MR: boton que arranca los verify-* (obligatorio para fusionar)
+#   verify-codegen codigo generado al dia
+#   verify-lint    formato, analisis y tests de tool/
+#   verify-test    tests, repartidos en 3 jobs paralelos
+#   build-apk-dev  APK debug del flavor dev (Gradle, manifest, plugins nativos)
+#   nota-qa        en los MR: la nota para QA en changelog.d/
+#   gitleaks       secretos en los commits del MR o del push a `dev`
+#   trivy-deps     vulnerabilidades de las dependencias (pub, CocoaPods, SwiftPM)
+# La logica vive en tool/ci/ para poder correr el mismo job en un contenedor
+# local; este archivo solo arma el entorno.
+#
+# Todavia no compila ni distribuye entregas de QA ni de produccion: eso sigue
+# saliendo de los targets del Makefile (fases siguientes).
+
+stages:
+  - verify
+  - build
+
+# Plantillas compartidas de calidad de codigo de ST (gitleaks y Trivy fijados por
+# version y SHA-256). Subir el ref junto con los demas repos de ST.
+include:
+  - project: 3dlinkweb/seniat/infra/ci-templates
+    ref: v1.17.0
+    file: templates/code-quality.yml
+
+# Un pipeline por evento: con un MR abierto, el push a su rama corre solo el
+# pipeline del MR y no uno de rama duplicado. Las ramas sin MR no corren (los
+# runners son compartidos con el backend y tienen 2 huecos).
+#
+# Solo MRs desde ramas de este mismo proyecto: el codigo de un fork no corre en
+# los runners `seniat`, que comparte el backend.
+workflow:
+  # Un push nuevo cancela solo los jobs interrumpibles del pipeline anterior.
+  # gitleaks no lo es (ver su job): con el valor por defecto (conservative), un
+  # solo job no interrumpible ya en marcha impedia cancelar todo el pipeline.
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_SOURCE_PROJECT_ID == $CI_PROJECT_ID'
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+    # "Run pipeline" a mano desde la web, sobre cualquier rama.
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+
+default:
+  # Ninguna imagen publica trae Flutter 3.47.0: esta aporta JDK, Android SDK,
+  # git y make, para amd64 y arm64. El Flutter de .fvmrc lo instala
+  # tool/ci/flutter_sdk.sh y queda en cache. Subir esta etiqueta solo cuando
+  # cirruslabs publique la version de .fvmrc (y entonces se puede dejar de
+  # instalar el SDK aparte).
+  image: ghcr.io/cirruslabs/flutter:3.44.0
+  tags: [seniat]
+  # Un push nuevo al mismo MR cancela el pipeline anterior (necesita "Auto-cancel
+  # redundant pipelines" activo en Settings > CI/CD).
+  interruptible: true
+
+variables:
+  # Todo lo cacheable dentro del proyecto: GitLab solo guarda rutas de ahi.
+  PUB_CACHE: "$CI_PROJECT_DIR/.ci/pub-cache"
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.ci/gradle"
+  # Gradle en CI: sin daemon (el contenedor muere al terminar).
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false"
+  # Las caches son grandes (Flutter, pub, Gradle, SDK de Android: decenas de
+  # miles de archivos) y el runner las guarda en su disco: con el zip por
+  # defecto, comprimirlas llevaba minutos al final de cada job. fastzip las
+  # guarda y extrae varias veces mas rapido. `fast` y no `fastest`: con fastzip,
+  # `fastest` guarda sin comprimir y los runners `seniat` ya andan justos de disco.
+  FF_USE_FASTZIP: "true"
+  CACHE_COMPRESSION_LEVEL: "fast"
+  # Tag del runner del build de Android. aapt2 solo existe para Linux x86_64 y
+  # los runners `seniat` son aarch64: cuando el runner amd64 del proyecto
+  # (gitlab-runner-seniat-mobile, tag `seniat-amd64`) este online, una variable
+  # de CI/CD del proyecto ANDROID_RUNNER_TAG=seniat-amd64, NO protegida (si no,
+  # los MR seguirian en `seniat`), lo activa sin tocar
+  # este archivo. Mientras tanto queda en `seniat`: un tag sin runner dejaria
+  # el job pendiente y, con "Pipelines must succeed", bloquearia todos los MR.
+  ANDROID_RUNNER_TAG: seniat
+
+# SDK de Flutter: clave por version (.fvmrc). Guarda una carpeta por
+# arquitectura (ver tool/ci/flutter_sdk.sh).
+#
+# Confianza en la cache: lo que deja el pipeline de un MR lo puede haber escrito
+# cualquier rama. GitLab separa la cache de las ramas protegidas ("Use separate
+# caches for protected branches", activo por defecto), asi que `dev` solo usa lo
+# que escribieron pipelines de `dev` mientras `dev` este protegida. Un job que
+# firme o publique entregas (fase 2) no usa esta cache: instala el SDK de cero.
+.cache-flutter: &cache-flutter
+  key:
+    prefix: flutter-sdk
+    files: [.fvmrc]
+  paths:
+    - .ci/flutter-*
+  when: always
+
+# Paquetes de pub: clave por pubspec.lock.
+.cache-pub: &cache-pub
+  key:
+    prefix: pub
+    files: [pubspec.lock]
+  paths:
+    - .ci/pub-cache/
+  when: always
+
+# Los controles de tool/ci/verify.sh en jobs paralelos: codigo generado,
+# formato y analisis, y los tests repartidos en tres partes. Juntos tardaban
+# unos 9 minutos (5 de ellos en tests); en paralelo, lo que tarda la parte mas
+# lenta, si hay runners libres: comparten los 2 huecos por host con el backend.
+# La cache de Flutter y pub la guarda solo verify-codegen: los demas la leen,
+# asi cinco jobs no comprimen la misma cache a la vez.
+# En los MR, los verify-* no arrancan solos: esperan a que alguien apriete
+# `run-verify` (un clic, cuando el MR esta listo para revisar). Mientras no se
+# apriete, el pipeline queda bloqueado y "Pipelines must succeed" no deja
+# fusionar: el control sigue siendo obligatorio, solo deja de correr en cada
+# push. En `dev` y en «Run pipeline» no existe y los verify-* corren solos.
+run-verify:
+  stage: verify
+  image: alpine:3.24
+  variables:
+    GIT_STRATEGY: none
+  cache: []
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      when: manual
+      allow_failure: false
+  script:
+    - echo "Arrancan los verify-* de este pipeline."
+
+.verify-base:
+  stage: verify
+  needs:
+    - job: run-verify
+      optional: true
+  cache:
+    - <<: *cache-flutter
+      policy: pull
+    - <<: *cache-pub
+      policy: pull
+  before_script:
+    - source tool/ci/flutter_sdk.sh
+
+verify-codegen:
+  extends: .verify-base
+  cache:
+    - *cache-flutter
+    - *cache-pub
+  script:
+    - tool/ci/verify.sh codegen
+
+verify-lint:
+  extends: .verify-base
+  script:
+    - tool/ci/verify.sh lint
+
+# Cada copia corre un tercio de los archivos de test (CI_NODE_INDEX de
+# CI_NODE_TOTAL, ver tool/ci/verify.sh).
+verify-test:
+  extends: .verify-base
+  parallel: 3
+  script:
+    - tool/ci/verify.sh test
+
+# Todo MR con un cambio que QA puede ver (feat, fix o perf) trae su nota en
+# changelog.d/ (ver changelog.d/README.md); la etiqueta `sin-nota-qa` lo
+# exime. Tambien valida el formato de cada nota, para que el corte de la
+# version no falle despues. Solo Python, sin Flutter ni cache.
+nota-qa:
+  stage: verify
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  variables:
+    # Necesita la base del MR para comparar; con la profundidad por defecto
+    # puede no estar.
+    GIT_DEPTH: "0"
+  script:
+    - python3 tool/release/check_mr_note.py --base "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
+
+# Secretos (gitleaks, plantilla .gitleaks de ci-templates) en los commits del
+# MR, o del push a `dev` (CI_COMMIT_BEFORE_SHA..HEAD; todo el historial si no
+# hay SHA anterior, p. ej. un pipeline lanzado a mano). Bloquea ante cualquier
+# hallazgo. Las excepciones van en .gitleaksignore por huella (commit, archivo,
+# regla y linea), con un comentario: asi un secreto nuevo en el mismo archivo
+# sigue bloqueando. No interrumpible (ver la plantilla): en `dev`, un push que
+# cancelara este pipeline dejaria sus commits sin revisar.
+gitleaks:
+  extends: .gitleaks
+  stage: verify
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+
+# Vulnerabilidades HIGH y CRITICAL de las dependencias que Trivy encuentra por
+# lockfile: pubspec.lock (Dart), ios/Podfile.lock y los Package.resolved de
+# SwiftPM. Dos pasadas, como el gate de dependencias de core-backend: la primera
+# deja todo en trivy-deps.json (artefacto), la segunda bloquea solo lo que ya
+# tiene version corregida.
+# Una excepcion aceptada va en .trivyignore con su motivo.
+#
+# Gradle no entra: Android no tiene lockfiles (sin dependency locking, Trivy no
+# resuelve build.gradle.kts). Los secretos los cubre gitleaks.
+#
+# Imagen alpine de la plantilla (sin Flutter): no necesita el SDK ni la cache de
+# los demas jobs, solo la base de Trivy, que se guarda en su propia cache.
+trivy-deps:
+  extends: .code-quality-base
+  stage: verify
+  variables:
+    GIT_DEPTH: "1"
+    TRIVY_CACHE_DIR: "$CI_PROJECT_DIR/.trivycache"
+  cache:
+    - key: trivy-db
+      paths:
+        - .trivycache/
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+  script:
+    - apk add --no-cache curl >/dev/null
+    - !reference [.install-trivy, script]
+    - test "${TRIVY_DISABLED:-}" = "true" || trivy fs --no-progress --config /dev/null --timeout 15m --scanners vuln --skip-dirs .trivycache --severity HIGH,CRITICAL --format json --output trivy-deps.json --exit-code 0 .
+    - test "${TRIVY_DISABLED:-}" = "true" || trivy fs --no-progress --config /dev/null --timeout 15m --scanners vuln --skip-dirs .trivycache --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 --skip-db-update .
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths: [trivy-deps.json]
+
+build-apk-dev:
+  stage: build
+  tags: [$ANDROID_RUNNER_TAG]
+  # Arranca junto a los verify-*: el resultado de uno no cambia el del otro, y asi
+  # el MR tiene las dos respuestas en el tiempo del mas lento.
+  needs: []
+  # Aca la cache se guarda solo si el job termina bien. En un runner aarch64
+  # sale con 77 sin instalar nada, y con `when: always` intentaba guardar una
+  # cache vacia con la misma clave que usan los verify-* (visto en el MR !19).
+  cache:
+    - <<: *cache-flutter
+      when: on_success
+    - <<: *cache-pub
+      when: on_success
+    - key:
+        prefix: gradle
+        files: [android/build.gradle.kts, android/app/build.gradle.kts]
+      # Solo las dependencias bajadas y la distribucion de Gradle: transforms,
+      # build-cache y jars-* se regeneran rapido y multiplicaban los archivos.
+      paths:
+        - .ci/gradle/caches/modules-2/
+        - .ci/gradle/wrapper/dists/
+      when: on_success
+    # SDK de Android con lo que la imagen no trae (plataforma 37 y el NDK que
+    # baja Gradle), ver tool/ci/android_sdk.sh. Clave por ese script (lista de
+    # paquetes) y por .fvmrc: el NDK es flutter.ndkVersion, lo fija Flutter.
+    - key:
+        prefix: android-sdk
+        files: [tool/ci/android_sdk.sh, .fvmrc]
+      paths:
+        - .ci/android-sdk/
+        - .ci/android-sdk.installed
+      when: on_success
+  script:
+    # aapt2 solo existe para Linux x86_64. En un runner aarch64 el job termina
+    # con 77, que allow_failure muestra en amarillo: el MR no queda bloqueado,
+    # pero tampoco aparece como compilado. Se resuelve con ANDROID_RUNNER_TAG
+    # (ver `variables:`). Va antes de instalar Flutter, para no gastar el
+    # runner.
+    - |
+      if [ "$(uname -m)" != "x86_64" ]; then
+        echo "Runner $(uname -m): el APK solo compila en x86_64. No se compilo en este pipeline."
+        exit 77
+      fi
+    - source tool/ci/flutter_sdk.sh
+    - source tool/ci/android_sdk.sh
+    - tool/ci/build_apk_dev.sh
+  allow_failure:
+    exit_codes: [77]

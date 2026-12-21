@@ -1,0 +1,114 @@
+From ce82de9c12628a52acd522abadabeaf520b88276 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 15:32:06 -0400
+Subject: [PATCH 2/2] =?UTF-8?q?Campos:=20densidad=20est=C3=A1ndar=20en=20t?=
+ =?UTF-8?q?odas=20las=20plataformas=20y=20prueba=20en=20escritorio?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+En Chrome de escritorio Material usa densidad compacta y achicaba los campos de 44 a 36 px; el selector de la letra del RIF (44 fijos) quedaba más alto. Se fija visualDensity estándar en AppTheme y se quita InputDecoration.constraints, que agranda la caja pero no el borde pintado. La prueba mide selector, número y texto en Android y Windows.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ lib/core/theme/app_theme.dart            |  6 ++-
+ test/core/widgets/field_height_test.dart | 63 ++++++++++++++++++++++++
+ 2 files changed, 67 insertions(+), 2 deletions(-)
+ create mode 100644 test/core/widgets/field_height_test.dart
+
+diff --git a/lib/core/theme/app_theme.dart b/lib/core/theme/app_theme.dart
+index 922dbd2..8708527 100644
+--- a/lib/core/theme/app_theme.dart
++++ b/lib/core/theme/app_theme.dart
+@@ -39,6 +39,10 @@ abstract final class AppTheme {
+       colorScheme: colorScheme,
+       scaffoldBackgroundColor: colorScheme.surface,
+       fontFamily: AppTypography.fontFamily,
++      // Densidad estándar en todas las plataformas: con la adaptativa, Chrome
++      // de escritorio (el mockup) achica los campos ~8 px y el selector de la
++      // letra del RIF, de 44 fijos, queda más alto que el número.
++      visualDensity: VisualDensity.standard,
+       textTheme: AppTypography.textTheme.apply(
+         bodyColor: colorScheme.onSurface,
+         displayColor: colorScheme.onSurface,
+@@ -60,8 +64,6 @@ abstract final class AppTheme {
+         filled: true,
+         fillColor: AppColors.surfaceWhite,
+         isDense: true,
+-        // Alto mínimo único: un campo de texto y un selector miden lo mismo.
+-        constraints: const BoxConstraints(minHeight: AppSizes.field),
+         contentPadding: const EdgeInsets.symmetric(
+           horizontal: AppSpacing.sm,
+           vertical: 13,
+diff --git a/test/core/widgets/field_height_test.dart b/test/core/widgets/field_height_test.dart
+new file mode 100644
+index 0000000..806d637
+--- /dev/null
++++ b/test/core/widgets/field_height_test.dart
+@@ -0,0 +1,63 @@
++import 'package:flutter/foundation.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/core/widgets/app_text_field.dart';
++import 'package:seniat/core/widgets/document_number_field.dart';
++
++/// En el navegador de escritorio (el mockup) Material usa la densidad
++/// compacta y achicaba los campos ~8 px: el selector de la letra del RIF
++/// (44 fijos) quedaba más alto que el campo del número. En el teléfono no.
++void main() {
++  for (final platform in [TargetPlatform.android, TargetPlatform.windows]) {
++    testWidgets('selector, número y texto miden lo mismo en $platform', (
++      tester,
++    ) async {
++      debugDefaultTargetPlatformOverride = platform;
++      await tester.pumpWidget(
++        MaterialApp(
++          theme: AppTheme.light,
++          home: Scaffold(
++            body: Padding(
++              padding: const EdgeInsets.all(16),
++              child: Column(
++                children: [
++                  DocumentNumberField(
++                    label: 'RIF o cédula del cliente',
++                    type: 'V',
++                    onTypeChanged: (_) {},
++                    controller: TextEditingController(),
++                    typeKey: const Key('selector'),
++                    numberKey: const Key('numero'),
++                  ),
++                  const SizedBox(height: 16),
++                  AppTextField(
++                    label: 'Nombre',
++                    controller: TextEditingController(),
++                    key: const Key('nombre'),
++                  ),
++                ],
++              ),
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++
++      double height(String key, Type type) => tester
++          .getSize(
++            find.descendant(
++              of: find.byKey(Key(key)),
++              matching: find.byType(type),
++            ),
++          )
++          .height;
++
++      expect(height('selector', Container), AppSizes.field);
++      expect(height('numero', InputDecorator), AppSizes.field);
++      expect(height('nombre', InputDecorator), AppSizes.field);
++      debugDefaultTargetPlatformOverride = null;
++    });
++  }
++}
+-- 
+2.56.1.windows.1
+

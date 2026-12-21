@@ -1,0 +1,63 @@
+{
+  "rif": "J200000972",
+  "nombre": "COMERCIAL PRUEBA C.A.",
+  "periodo": {"codigo": "202607", "etiqueta": "Julio - 2026"},
+  "emitidoEl": "2026-08-01T09:00:00-04:00",
+  "documentos": 1,
+  "renglones": [
+    {
+      "numeroOperacion": 1,
+      "documentoId": "0b1c2d3e-0000-4000-8000-000000000001",
+      "fecha": "2026-07-10",
+      "rif": "V200000971",
+      "nombre": "EMISOR DE PRUEBA",
+      "tipoProveedor": "PN",
+      "numeroComprobanteRetencion": "20260700000001",
+      "fechaAplicacionRetencion": "2026-07-12",
+      "numeroFactura": "00000001",
+      "numeroControl": "00-00000001",
+      "numeroNotaDebito": null,
+      "numeroNotaCredito": null,
+      "tipoTransaccion": {"codigo": "01", "etiqueta": "Registro"},
+      "numeroDocumentoAfectado": null,
+      "totalComprasConIva": 1260.00,
+      "comprasSinDerechoCredito": 0,
+      "exentas": 100.00,
+      "exoneradas": 0,
+      "noSujetas": 0,
+      "baseImponible": 1000.00,
+      "alicuota": 16.00,
+      "impuesto": 160.00,
+      "ivaRetenido": 120.00,
+      "deducibilidad": "DE"
+    }
+  ],
+  "totales": {
+    "totalComprasConIva": 1260.00,
+    "comprasSinDerechoCredito": 0,
+    "exentas": 100.00,
+    "exoneradas": 0,
+    "noSujetas": 0,
+    "baseImponible": 1000.00,
+    "impuesto": 160.00,
+    "ivaRetenido": 120.00
+  },
+  "resumen": {
+    "importacionGeneral": {"baseImponible": 0, "creditoFiscal": 0},
+    "importacionGeneralAdicional": {"baseImponible": 0, "creditoFiscal": 0},
+    "importacionReducida": {"baseImponible": 0, "creditoFiscal": 0},
+    "importacionExentasExoneradas": 0,
+    "internasGeneral": {"baseImponible": 1000.00, "creditoFiscal": 160.00},
+    "internasGeneralAdicional": {"baseImponible": 0, "creditoFiscal": 0},
+    "internasReducida": {"baseImponible": 0, "creditoFiscal": 0},
+    "internasExentas": 100.00,
+    "exoneradas": 0,
+    "noSujetas": 0,
+    "sinDerechoCredito": 0,
+    "totalGeneral": 1100.00,
+    "creditosTotalmenteDeducibles": 160.00,
+    "creditosParcialmenteDeducibles": 0,
+    "totalCreditosDeducibles": 160.00,
+    "ivaRetenidoVendedor": 120.00
+  }
+}

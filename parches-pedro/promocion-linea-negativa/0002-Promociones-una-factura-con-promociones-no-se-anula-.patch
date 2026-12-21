@@ -1,0 +1,139 @@
+From 36d5f56b6a615725ee19479f633e81cc6f7859d8 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 23:57:14 -0400
+Subject: [PATCH 2/2] Promociones: una factura con promociones no se anula
+ desde el QR; documentacion
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    | 35 +++++++++++++++++-
+ lib/features/invoicing/domain/note_logic.dart | 12 +++++++
+ .../invoicing/domain/note_qr_test.dart        | 36 +++++++++++++++++++
+ 3 files changed, 82 insertions(+), 1 deletion(-)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..61a33b8 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -1202,7 +1202,40 @@ jurídica:
+ **Fuera de alcance a propósito:** enviar una proforma al cliente (el core no tiene el endpoint, por eso el botón es «Guardar
+ la proforma»); el logo de las facturas y el atajo para pasar de factura a proforma de la revisión.
+ 
+-## Promociones y regalos (11-dic-2026)
++## Promociones y regalos como línea en negativo (18-dic-2026)
++
++**Reemplaza a la sección de abajo (descuento por línea del 10/12).** Decisión del 18/12: la app hace lo
++mismo que la web y el prototipo V2. El bien regalado va como un ítem normal, con su IVA, y la
++promoción es una **línea en negativo** que rebaja lo que se paga **sin tocar la base imponible ni el
++IVA**. Cambia el contrato con el core (ver `entregables/nota-tecnica-core-campos-nuevos`, §7).
++
++- **Entrada** (`ProformaRequest.toJson`): lista `promociones` aparte de los ítems, cada una con
++  `descripcion` (recortada a 250), `monto` (centavos / 100, **con IVA**) y `lineaRegalo` (la línea del
++  bien, desde 1). Sin promociones no viaja la lista y los ítems ya no llevan `descuento` ni
++  `descuentoDescripcion`. Las notas no las mandan.
++- **Modelo:** `DocumentPromotion` (`domain/entities/contingency.dart`); `ContingencyItem` ya no tiene
++  `discountCents`. `ProformaRequest.promotions` y `FiscalDocument.promotions`.
++- **Pantalla** (`PromotionsEditor`): el producto (uno por ítem), el monto **con IVA** y el texto con
++  que sale. Tope: el precio del bien con su IVA (`promotionCapCents`: monto de la línea + IVA con la
++  alícuota del ítem; el exento no tiene IVA; la adicional `A` suma 31 %); un regalo es ese tope.
++  `itemsOf` y `promotionsOf` arman los ítems y las líneas en negativo; el número de línea es la
++  posición del producto en la lista.
++- **Cálculo local** (`computeDraftTotals(items, promotions:)`): base e IVA salen de los ítems tal cual;
++  `DraftTotals.gross` es base + IVA, `promotions` lo que rebajan (nunca más que `gross`) y `total` =
++  `gross` − `promotions`. El IGTF se calcula sobre el `total` ya rebajado.
++- **Respuesta** (`FiscalDocumentDto`): `promociones[]` → `FiscalDocument.promotions`;
++  `totales.promociones` → `FiscalDocumentTotals.promotions`; `totales.totalNeto` (o `total` si falta) →
++  `FiscalDocumentTotals.total`. Los documentos de antes (con `descuento` por línea) se siguen leyendo
++  y dibujando como antes.
++- **Resumen y PDF:** las promociones salen como líneas en negativo después de los ítems; en los
++  totales, la fila «Promociones y regalos» (negativa) entre el IVA y el IGTF, solo si las hay.
++- **Anulación desde un QR:** una factura con promociones no se anula desde el QR
++  (`noteQrPromotionsMessage`): los ítems sumarían más que lo pagado y una nota no lleva promociones.
++  Se corrige con una nota de crédito. Pendiente con el core: cómo anula una factura con promociones.
++- **Errores del core:** `PROMOCION_*` pendientes de acordar (los `DESCUENTO_*` de abajo ya no aplican
++  a la factura nueva).
++
++## Promociones y regalos (11-dic-2026, descuento por línea; reemplazada el 18/12)
+ 
+ Decisión del 10/12 (art. 25 de la Ley del IVA; guía del core §5.7): una promoción o regalo es un
+ **descuento de la línea**. Rebaja la base imponible y el IVA se calcula sobre la base rebajada. Ya no
+diff --git a/lib/features/invoicing/domain/note_logic.dart b/lib/features/invoicing/domain/note_logic.dart
+index dc1ac0a..4f80427 100644
+--- a/lib/features/invoicing/domain/note_logic.dart
++++ b/lib/features/invoicing/domain/note_logic.dart
+@@ -260,6 +260,12 @@ List<(String, String)> noteSummaryRows(
+ /// El mensaje cuando lo que dice el QR no cuadra con la factura.
+ const String noteQrMismatchMessage = 'El código no coincide con la factura.';
+ 
++/// El mensaje cuando la factura lleva promociones o regalos (lineas en
++/// negativo, 18/12): los items de la anulacion sumarian mas que lo pagado.
++const String noteQrPromotionsMessage =
++    'Esta factura lleva promociones o regalos y no se puede anular desde el '
++    'QR. Corrígela con una nota de crédito.';
++
+ /// El mensaje cuando la anulacion trae cantidades con decimales: la app no
+ /// las maneja y no firma algo que no puede armar igual que el core.
+ const String noteQrFractionalMessage =
+@@ -315,6 +321,12 @@ NoteQrItems noteItemsFromQr(FiscalDocument invoice, NoteQrData data) {
+   final items = <ContingencyItem>[];
+   if (data.annulment) {
+     if (invoice.lines.isEmpty) return mismatch;
++    // Con promociones y regalos (linea en negativo, 18/12) los items suman mas
++    // que lo que se pago y una nota no lleva promociones: se corrige con una
++    // nota de credito sobre el monto pagado.
++    if (invoice.promotions.isNotEmpty) {
++      return const NoteQrItemsRejected(noteQrPromotionsMessage);
++    }
+     for (final line in invoice.lines) {
+       final vat = VatRate.fromCode(line.rateCode);
+       if (vat == null) return mismatch;
+diff --git a/test/features/invoicing/domain/note_qr_test.dart b/test/features/invoicing/domain/note_qr_test.dart
+index d478094..1d166fa 100644
+--- a/test/features/invoicing/domain/note_qr_test.dart
++++ b/test/features/invoicing/domain/note_qr_test.dart
+@@ -676,6 +676,42 @@ void main() {
+       );
+     });
+ 
++    test('an annulment of an invoice with promotions is rejected (18/12)', () {
++      final base = _invoice();
++      final invoice = FiscalDocument(
++        id: base.id,
++        type: base.type,
++        typeLabel: base.typeLabel,
++        number: base.number,
++        status: base.status,
++        issuedAt: base.issuedAt,
++        issuer: base.issuer,
++        receiver: base.receiver,
++        lines: base.lines,
++        pricesIncludeVat: false,
++        totals: base.totals,
++        promotions: const [
++          DocumentPromotion(
++            description: 'Promoción / Regalo: Servicio',
++            amountCents: 5800,
++            giftLine: 1,
++          ),
++        ],
++      );
++      final result = noteItemsFromQr(
++        invoice,
++        data(annulment: true, total: invoice.totals.total),
++      );
++
++      expect(result, isA<NoteQrItemsRejected>());
++      expect(
++        (result as NoteQrItemsRejected).message,
++        noteQrPromotionsMessage,
++      );
++      // Una nota de credito normal sobre esa factura sigue su camino.
++      expect(noteItemsFromQr(invoice, data()), isA<NoteQrItemsOk>());
++    });
++
+     test('an annulment credits the net of the lines with a discount', () {
+       // Silla 2 x 100 G con descuento 50 + Mesa 1 x 300 G: total 522.
+       final invoice = _invoice(
+-- 
+2.56.1.windows.1
+

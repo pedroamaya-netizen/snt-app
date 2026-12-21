@@ -1,0 +1,21 @@
+PODS:
+  - bcssdk (2.0.0)
+  - Flutter (1.0.0)
+
+DEPENDENCIES:
+  - bcssdk (from `bcssdk`)
+  - Flutter (from `Flutter`)
+
+EXTERNAL SOURCES:
+  bcssdk:
+    :path: bcssdk
+  Flutter:
+    :path: Flutter
+
+SPEC CHECKSUMS:
+  bcssdk: efecc1f140152a190c21ff13b2e37d35fc9570ce
+  Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
+
+PODFILE CHECKSUM: b241b05cf4b1eddf86dbb19174e6239d1c51f7b6
+
+COCOAPODS: 1.17.0

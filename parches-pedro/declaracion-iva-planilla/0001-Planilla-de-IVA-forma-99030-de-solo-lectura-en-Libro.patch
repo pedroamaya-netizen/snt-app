@@ -1,0 +1,1151 @@
+From 1bf0cacc8192e985f5e1feabc370aaac581224ef Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 10:47:13 -0400
+Subject: [PATCH] Planilla de IVA (forma 99030) de solo lectura en Libros
+
+Muestra los 48 conceptos de la forma con su casilla y monto, en tres partes.
+El core calcula las casillas (contrato propuesto: GET /api/invoicing/books/forma-99030);
+con 404 la planilla se oculta.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  21 ++
+ lib/features/invoicing/data/books_api.dart    |  22 ++
+ .../invoicing/data/dtos/forma99030_dto.dart   |  22 ++
+ .../invoicing/domain/books_repository.dart    |   5 +
+ .../invoicing/domain/entities/forma99030.dart |  24 ++
+ .../invoicing/domain/forma99030_layout.dart   | 327 ++++++++++++++++++
+ .../presentation/books_notifier.dart          |  14 +-
+ .../screens/invoicing_books_screen.dart       |   5 +
+ .../presentation/widgets/forma99030_card.dart | 244 +++++++++++++
+ .../features/invoicing/book_test_support.dart |  10 +
+ test/features/invoicing/forma99030_test.dart  | 214 ++++++++++++
+ .../presentation/books_screen_test.dart       |  27 ++
+ 12 files changed, 934 insertions(+), 1 deletion(-)
+ create mode 100644 lib/features/invoicing/data/dtos/forma99030_dto.dart
+ create mode 100644 lib/features/invoicing/domain/entities/forma99030.dart
+ create mode 100644 lib/features/invoicing/domain/forma99030_layout.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/forma99030_card.dart
+ create mode 100644 test/features/invoicing/forma99030_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..6faade1 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,24 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Planilla de IVA, forma 99030 (C1, 19/12/2026)
++
++En Libros, debajo de «Lo que declaras», aparece **«Planilla de IVA · forma 99030»** con el total a pagar (casilla 90)
++y «Ver las casillas»: los 48 conceptos de la forma en tres partes (Débitos fiscales, Créditos fiscales y Total a
++pagar), cada uno con su número de casilla y su monto. **Solo para consultar**: la declaración no se presenta
++desde la app (eso es C2).
++
++- El core calcula las casillas; la app no suma ni resta nada. `Forma99030` guarda el monto en céntimos por número
++  de casilla (`amountOf`, 0 si el core no la manda). El formulario (conceptos y casillas) es el mismo de la web y
++  vive en `domain/forma99030_layout.dart` (`forma99030Lines`).
++- Los conceptos que esta forma no llena (sustitutivas, cesiones, percepciones) se ven en 0 con «No aplica en esta
++  declaración»; los que arrastran del mes anterior dicen «Viene de la declaración anterior».
++- **⚠ Contrato propuesto, por acordar con Guillermo y Teo:** `GET /api/invoicing/books/forma-99030?periodo=AAAAMM`
++  responde `{ "periodo": "202610", "casillas": { "42": 250000.00, "43": 40000.00, ... } }` con los montos en
++  bolívares y la clave de cada casilla como texto. El core de hoy no lo publica: con 404 `BooksApi.forma99030`
++  responde `Success(null)` y la planilla no se dibuja.
++- `BooksNotifier` la pide junto con los dos libros y el resumen (`BooksData.forma99030`); si falla, solo se oculta.
++- Archivos: `domain/entities/forma99030.dart`, `domain/forma99030_layout.dart`, `data/dtos/forma99030_dto.dart`,
++  `presentation/widgets/forma99030_card.dart`. Pruebas: `forma99030_test.dart` (forma, DTO, API, tarjeta) y el
++  grupo «planilla de la forma 99030» de `books_screen_test.dart`.
+diff --git a/lib/features/invoicing/data/books_api.dart b/lib/features/invoicing/data/books_api.dart
+index 54db1ef..9ac4bfa 100644
+--- a/lib/features/invoicing/data/books_api.dart
++++ b/lib/features/invoicing/data/books_api.dart
+@@ -3,6 +3,7 @@ import 'dart:typed_data';
+ import 'package:dio/dio.dart';
+ import 'package:seniat/core/error/failure.dart';
+ import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/data/dtos/forma99030_dto.dart';
+ import 'package:seniat/features/invoicing/data/dtos/purchases_book_dto.dart';
+ import 'package:seniat/features/invoicing/data/dtos/sales_book_dto.dart';
+ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
+@@ -10,6 +11,7 @@ import 'package:seniat/features/invoicing/data/withholding_api.dart';
+ import 'package:seniat/features/invoicing/domain/books_logic.dart';
+ import 'package:seniat/features/invoicing/domain/books_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
+ 
+ /// [BooksRepository] contra el core-facturador, detras del api-gateway.
+ ///
+@@ -33,6 +35,10 @@ class BooksApi implements BooksRepository {
+ 
+   static const _salesPath = '/api/invoicing/books/sales';
+ 
++  /// `GET ?periodo=`: las casillas de la forma 99030 del mes. ⚠ Propuesta:
++  /// el core todavia no la publica; con 404 la app oculta la planilla.
++  static const forma99030Path = '/api/invoicing/books/forma-99030';
++
+   /// `GET ?periodo=` → `/api/v1/me/libros/ventas.pdf` o `compras.pdf`.
+   static String pdfPath(BookKind kind) => switch (kind) {
+     BookKind.sales => '$_salesPath/pdf',
+@@ -80,6 +86,22 @@ class BooksApi implements BooksRepository {
+   Future<Result<BookPeriod?>> period(String taxId, String period) =>
+       Future.value(const Success(null));
+ 
++  @override
++  Future<Result<Forma99030?>> forma99030(String taxId, String period) async {
++    if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
++    final result = await _send<Map<String, dynamic>, Forma99030?>(
++      () => _dio.get<Map<String, dynamic>>(
++        forma99030Path,
++        queryParameters: {'periodo': period},
++      ),
++      (body) => Forma99030Dto.forma99030(body, period),
++    );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
+   @override
+   Future<Result<BookPeriod>> closePeriod(String taxId, String period) =>
+       Future.value(const Error(_closingUnavailable));
+diff --git a/lib/features/invoicing/data/dtos/forma99030_dto.dart b/lib/features/invoicing/data/dtos/forma99030_dto.dart
+new file mode 100644
+index 0000000..a68cb3b
+--- /dev/null
++++ b/lib/features/invoicing/data/dtos/forma99030_dto.dart
+@@ -0,0 +1,22 @@
++import 'package:seniat/features/invoicing/data/dtos/sales_book_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
++
++/// Mapeo de la planilla de la forma 99030 que arma el core a [Forma99030].
++///
++/// El cuerpo es `{periodo, casillas: {"42": 1000.5, ...}}` con los montos en
++/// bolivares; una casilla ausente queda en 0.
++abstract final class Forma99030Dto {
++  /// La planilla de [json], o `null` si no trae `casillas`.
++  static Forma99030? forma99030(Object? json, String period) {
++    if (json is! Map<String, dynamic>) return null;
++    final boxes = json['casillas'];
++    if (boxes is! Map<String, dynamic>) return null;
++    return Forma99030(
++      period: json['periodo'] as String? ?? period,
++      boxes: {
++        for (final entry in boxes.entries)
++          ?int.tryParse(entry.key): bookCentsOrZero(entry.value),
++      },
++    );
++  }
++}
+diff --git a/lib/features/invoicing/domain/books_repository.dart b/lib/features/invoicing/domain/books_repository.dart
+index 2b34359..4310e29 100644
+--- a/lib/features/invoicing/domain/books_repository.dart
++++ b/lib/features/invoicing/domain/books_repository.dart
+@@ -1,5 +1,6 @@
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
+ 
+ /// Libros de compra y venta del IVA y cierre del periodo.
+ ///
+@@ -21,6 +22,10 @@ abstract interface class BooksRepository {
+   /// aun no lo calcula.
+   Future<Result<BookPeriod?>> period(String taxId, String period);
+ 
++  /// Las casillas de la forma 99030 de [period], o `null` si el core aun no
++  /// las calcula (la pantalla oculta la planilla en vez de fallar).
++  Future<Result<Forma99030?>> forma99030(String taxId, String period);
++
+   /// Cierra [period]: guarda lo que dicen hoy los libros como declarado.
+   Future<Result<BookPeriod>> closePeriod(String taxId, String period);
+ 
+diff --git a/lib/features/invoicing/domain/entities/forma99030.dart b/lib/features/invoicing/domain/entities/forma99030.dart
+new file mode 100644
+index 0000000..62bded1
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/forma99030.dart
+@@ -0,0 +1,24 @@
++/// Las casillas de la declaracion de IVA, forma 99030, de un mes.
++///
++/// El core calcula cada casilla; la app solo las muestra. [boxes] guarda el
++/// monto en centimos de cada numero de casilla (`42`, `43`, `53`, `90`...);
++/// una casilla que el core no manda vale 0.
++class Forma99030 {
++  /// Crea la planilla.
++  const Forma99030({required this.period, required this.boxes});
++
++  /// El mes, `AAAAMM`.
++  final String period;
++
++  /// Monto de cada casilla, en centimos de bolivar.
++  final Map<int, int> boxes;
++
++  /// El monto de la [box], 0 si el core no la mando.
++  int amountOf(int box) => boxes[box] ?? 0;
++
++  /// El total a pagar de la declaracion (casilla 90).
++  int get totalToPay => amountOf(90);
++
++  /// El excedente de credito fiscal que pasa al mes siguiente (casilla 60).
++  int get excessCredit => amountOf(60);
++}
+diff --git a/lib/features/invoicing/domain/forma99030_layout.dart b/lib/features/invoicing/domain/forma99030_layout.dart
+new file mode 100644
+index 0000000..e473874
+--- /dev/null
++++ b/lib/features/invoicing/domain/forma99030_layout.dart
+@@ -0,0 +1,327 @@
++/// Como se llena la forma 99030 (declaracion de IVA): las tres secciones,
++/// sus 48 conceptos y el numero de casilla de cada monto. Es el mismo
++/// formulario que arma la web; los montos los calcula el core.
++library;
++
++/// Que tipo de monto es una linea de la forma.
++enum Forma99030Kind {
++  /// Lo que sale de los libros del mes.
++  fromBooks,
++
++  /// Lo que la forma suma o resta de otras casillas.
++  calculated,
++
++  /// Lo que viene de la declaracion anterior.
++  carriedOver,
++
++  /// Una casilla que esta forma de la app no llena (sustitutivas,
++  /// percepciones, cesiones): se ve en 0.
++  notApplicable,
++}
++
++/// Las tres partes de la forma.
++enum Forma99030Section {
++  /// Ventas y debitos fiscales (conceptos 1 al 9).
++  debits('Débitos'),
++
++  /// Compras y creditos fiscales (conceptos 10 al 26).
++  credits('Créditos'),
++
++  /// Cuota, retenciones y total a pagar (conceptos 27 al 48).
++  settlement('A pagar');
++
++  const Forma99030Section(this.label);
++
++  /// El nombre que se muestra.
++  final String label;
++}
++
++/// Un concepto de la forma con sus casillas.
++class Forma99030Line {
++  /// Crea la linea. Una linea trae casilla de base, de impuesto o las dos;
++  /// la tercera parte de la forma usa una sola ([taxBox]).
++  const Forma99030Line(
++    this.item,
++    this.concept, {
++    this.baseBox,
++    this.taxBox,
++    this.kind = Forma99030Kind.fromBooks,
++    this.highlight = false,
++  });
++
++  /// El numero de concepto, del 1 al 48.
++  final int item;
++
++  /// El texto del concepto, como en la forma.
++  final String concept;
++
++  /// La casilla de la base imponible, si el concepto la trae.
++  final int? baseBox;
++
++  /// La casilla del impuesto (o del monto, en la tercera parte).
++  final int? taxBox;
++
++  /// De donde sale el monto.
++  final Forma99030Kind kind;
++
++  /// Si es el total final que se destaca.
++  final bool highlight;
++}
++
++const Forma99030Kind _calc = Forma99030Kind.calculated;
++const Forma99030Kind _prev = Forma99030Kind.carriedOver;
++const Forma99030Kind _na = Forma99030Kind.notApplicable;
++
++/// Los conceptos de cada [Forma99030Section], en el orden de la forma.
++const forma99030Lines = <Forma99030Section, List<Forma99030Line>>{
++  Forma99030Section.debits: [
++    Forma99030Line(1, 'Ventas internas no gravadas', baseBox: 40),
++    Forma99030Line(2, 'Ventas de exportación', baseBox: 41),
++    Forma99030Line(
++      3,
++      'Ventas internas gravadas por alícuota general',
++      baseBox: 42,
++      taxBox: 43,
++    ),
++    Forma99030Line(
++      4,
++      'Ventas internas gravadas por alícuota general más alícuota adicional',
++      baseBox: 442,
++      taxBox: 452,
++    ),
++    Forma99030Line(
++      5,
++      'Ventas internas gravadas por alícuota reducida',
++      baseBox: 443,
++      taxBox: 453,
++    ),
++    Forma99030Line(
++      6,
++      'Total ventas y débitos fiscales para efectos de determinación',
++      baseBox: 46,
++      taxBox: 47,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      7,
++      'Ajustes a los débitos fiscales de períodos anteriores',
++      taxBox: 48,
++    ),
++    Forma99030Line(
++      8,
++      'Certificados de débitos fiscales exonerados (recibos de entes '
++      'exonerados) registrados en el período',
++      taxBox: 80,
++    ),
++    Forma99030Line(9, 'Total débitos fiscales', taxBox: 49, kind: _calc),
++  ],
++  Forma99030Section.credits: [
++    Forma99030Line(
++      10,
++      'Compras no gravadas y/o sin derecho a crédito fiscal',
++      baseBox: 30,
++    ),
++    Forma99030Line(
++      11,
++      'Importaciones gravadas por alícuota general',
++      baseBox: 31,
++      taxBox: 32,
++    ),
++    Forma99030Line(
++      12,
++      'Importaciones gravadas por alícuota general más alícuota adicional',
++      baseBox: 312,
++      taxBox: 322,
++    ),
++    Forma99030Line(
++      13,
++      'Importaciones gravadas por alícuota reducida',
++      baseBox: 313,
++      taxBox: 323,
++    ),
++    Forma99030Line(
++      14,
++      'Compras internas gravadas por alícuota general',
++      baseBox: 33,
++      taxBox: 34,
++    ),
++    Forma99030Line(
++      15,
++      'Compras internas gravadas por alícuota general más alícuota adicional',
++      baseBox: 332,
++      taxBox: 342,
++    ),
++    Forma99030Line(
++      16,
++      'Compras internas gravadas por alícuota reducida',
++      baseBox: 333,
++      taxBox: 343,
++    ),
++    Forma99030Line(
++      17,
++      'Total compras y créditos fiscales del período',
++      baseBox: 35,
++      taxBox: 36,
++      kind: _calc,
++    ),
++    Forma99030Line(18, 'Créditos fiscales totalmente deducibles', taxBox: 70),
++    Forma99030Line(
++      19,
++      'Créditos fiscales producto de la aplicación del porcentaje de la '
++      'prorrata',
++      taxBox: 37,
++    ),
++    Forma99030Line(
++      20,
++      'Total créditos fiscales deducibles (operación 70 + 37)',
++      taxBox: 71,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      21,
++      'Excedente de créditos fiscales del mes anterior (ítem 60 de la '
++      'declaración anterior)',
++      taxBox: 20,
++      kind: _prev,
++    ),
++    Forma99030Line(
++      22,
++      'Reintegro solicitado (solo exportadores)',
++      taxBox: 21,
++    ),
++    Forma99030Line(
++      23,
++      'Reintegro solicitado por suministro de bienes o servicios a entes '
++      'exonerados',
++      taxBox: 81,
++    ),
++    Forma99030Line(
++      24,
++      'Ajustes a los créditos fiscales de períodos anteriores',
++      taxBox: 38,
++    ),
++    Forma99030Line(
++      25,
++      'Certificados de débitos fiscales exonerados emitidos por entes '
++      'exonerados y registrados en el período',
++      taxBox: 82,
++    ),
++    Forma99030Line(26, 'Total créditos fiscales', taxBox: 39, kind: _calc),
++  ],
++  Forma99030Section.settlement: [
++    Forma99030Line(
++      27,
++      'Total cuota tributaria del período',
++      taxBox: 53,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      28,
++      'Excedente de crédito fiscal para el mes siguiente',
++      taxBox: 60,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      29,
++      'Impuesto pagado en declaraciones sustituidas',
++      taxBox: 22,
++      kind: _na,
++    ),
++    Forma99030Line(
++      30,
++      'Retenciones descontadas en declaraciones sustituidas',
++      taxBox: 51,
++      kind: _na,
++    ),
++    Forma99030Line(
++      31,
++      'Percepciones descontadas en declaraciones sustituidas',
++      taxBox: 24,
++      kind: _na,
++    ),
++    Forma99030Line(32, 'Subtotal impuesto a pagar', taxBox: 78, kind: _calc),
++    Forma99030Line(
++      33,
++      'Retenciones acumuladas por descontar',
++      taxBox: 54,
++      kind: _prev,
++    ),
++    Forma99030Line(34, 'Retenciones del período', taxBox: 66),
++    Forma99030Line(
++      35,
++      'Créditos adquiridos por cesión de retenciones',
++      taxBox: 72,
++      kind: _na,
++    ),
++    Forma99030Line(
++      36,
++      'Recuperación de retenciones solicitada (saldo con antigüedad mayor a '
++      'dos períodos impositivos)',
++      taxBox: 73,
++      kind: _na,
++    ),
++    Forma99030Line(37, 'Total retenciones', taxBox: 74, kind: _calc),
++    Forma99030Line(
++      38,
++      'Retenciones soportadas y descontadas en esta declaración',
++      taxBox: 55,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      39,
++      'Saldo de retenciones de IVA no aplicado',
++      taxBox: 67,
++      kind: _calc,
++    ),
++    Forma99030Line(40, 'Subtotal impuesto a pagar', taxBox: 56, kind: _calc),
++    Forma99030Line(
++      41,
++      'Percepciones acumuladas en importaciones por descontar',
++      taxBox: 57,
++      kind: _na,
++    ),
++    Forma99030Line(42, 'Percepciones del período', taxBox: 68, kind: _na),
++    Forma99030Line(
++      43,
++      'Créditos adquiridos por cesión de percepciones',
++      taxBox: 75,
++      kind: _na,
++    ),
++    Forma99030Line(
++      44,
++      'Recuperación de percepciones solicitada (saldo con antigüedad mayor a '
++      'dos períodos impositivos)',
++      taxBox: 76,
++      kind: _na,
++    ),
++    Forma99030Line(45, 'Total percepciones', taxBox: 77, kind: _na),
++    Forma99030Line(
++      46,
++      'Percepciones en aduanas descontadas en esta declaración',
++      taxBox: 58,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      47,
++      'Saldo de percepciones en aduanas no aplicado',
++      taxBox: 69,
++      kind: _calc,
++    ),
++    Forma99030Line(
++      48,
++      'Total a pagar',
++      taxBox: 90,
++      kind: _calc,
++      highlight: true,
++    ),
++  ],
++};
++
++/// Todas las casillas de la forma, sin repetir.
++Set<int> forma99030AllBoxes() => {
++  for (final lines in forma99030Lines.values)
++    for (final line in lines) ...[
++      ?line.baseBox,
++      ?line.taxBox,
++    ],
++};
+diff --git a/lib/features/invoicing/presentation/books_notifier.dart b/lib/features/invoicing/presentation/books_notifier.dart
+index a5217d1..53c38e6 100644
+--- a/lib/features/invoicing/presentation/books_notifier.dart
++++ b/lib/features/invoicing/presentation/books_notifier.dart
+@@ -6,6 +6,7 @@ import 'package:seniat/features/invoicing/data/books_api.dart';
+ import 'package:seniat/features/invoicing/domain/books_logic.dart';
+ import 'package:seniat/features/invoicing/domain/books_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
+ 
+@@ -33,6 +34,7 @@ class BooksData {
+     required this.purchases,
+     this.purchasesFailure,
+     this.detailFromBooks = false,
++    this.forma99030,
+   });
+ 
+   /// RIF del titular, sin guiones.
+@@ -67,6 +69,10 @@ class BooksData {
+   /// no tapa el de ventas.
+   final Failure? purchasesFailure;
+ 
++  /// Las casillas de la forma 99030 del mes; `null` si el core aun no las
++  /// calcula o no se pudieron leer: la planilla se oculta.
++  final Forma99030? forma99030;
++
+   /// El libro de [kind], o `null` si todavia no existe.
+   Book? bookOf(BookKind kind) => switch (kind) {
+     BookKind.sales => sales,
+@@ -108,10 +114,11 @@ class BooksNotifier extends _$BooksNotifier {
+       );
+     }
+ 
+-    final (detail, sales, purchases) = await (
++    final (detail, sales, purchases, form) = await (
+       repository.period(taxId, period),
+       repository.book(taxId, BookKind.sales, period),
+       repository.book(taxId, BookKind.purchases, period),
++      repository.forma99030(taxId, period),
+     ).wait;
+ 
+     final salesBook =
+@@ -140,6 +147,11 @@ class BooksNotifier extends _$BooksNotifier {
+       period: period,
+       detail: saved ?? derived,
+       detailFromBooks: derived != null,
++      // La planilla es secundaria: si falla, solo se oculta.
++      forma99030: switch (form) {
++        Success(:final value) => value,
++        Error() => null,
++      },
+       sales: salesBook,
+       purchases: purchasesBook,
+       purchasesFailure: switch (purchases) {
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+index 9c444d8..9f0fca7 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+@@ -31,6 +31,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/book_status_banne
+ import 'package:seniat/features/invoicing/presentation/widgets/book_totals_section.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/form35_txt_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/forma30_card.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/forma99030_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/show_more_button.dart';
+ 
+@@ -278,6 +279,10 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+             ),
+             const SizedBox(height: AppSpacing.xl),
+           ],
++          if (data.forma99030 case final form?) ...[
++            Forma99030Card(form: form),
++            const SizedBox(height: AppSpacing.xl),
++          ],
+           Wrap(
+             alignment: WrapAlignment.spaceBetween,
+             crossAxisAlignment: WrapCrossAlignment.end,
+diff --git a/lib/features/invoicing/presentation/widgets/forma99030_card.dart b/lib/features/invoicing/presentation/widgets/forma99030_card.dart
+new file mode 100644
+index 0000000..c1f4569
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/forma99030_card.dart
+@@ -0,0 +1,244 @@
++import 'package:flutter/material.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/app_icon.dart';
++import 'package:seniat/core/widgets/segmented_choice.dart';
++import 'package:seniat/features/invoicing/domain/books_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
++import 'package:seniat/features/invoicing/domain/forma99030_layout.dart';
++
++/// «Planilla de IVA, forma 99030»: las casillas de la declaracion del mes,
++/// solo para consultar. El core las calcula con los libros; la app muestra
++/// cada concepto con su numero de casilla, en tres partes (debitos,
++/// creditos y total a pagar). Aqui no se presenta la declaracion.
++class Forma99030Card extends StatefulWidget {
++  /// Crea la tarjeta.
++  const Forma99030Card({required this.form, super.key});
++
++  /// Las casillas del mes.
++  final Forma99030 form;
++
++  @override
++  State<Forma99030Card> createState() => _Forma99030CardState();
++}
++
++class _Forma99030CardState extends State<Forma99030Card> {
++  bool _open = false;
++  Forma99030Section _section = Forma99030Section.debits;
++
++  @override
++  Widget build(BuildContext context) {
++    final form = widget.form;
++    return Column(
++      key: const Key('forma99030_card'),
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        Text(
++          'Planilla de IVA · forma 99030 · ${periodName(form.period)}',
++          style: AppTypography.tabSectionTitle,
++        ),
++        const SizedBox(height: AppSpacing.xxs),
++        const Text(
++          'Las casillas de la declaración de IVA de este mes, calculadas con '
++          'tus libros. Es para consultar: aquí no se presenta.',
++          style: AppTypography.cardDescription,
++        ),
++        const SizedBox(height: AppSpacing.sm),
++        AppCard(
++          padding: EdgeInsets.zero,
++          showBorder: true,
++          showShadow: false,
++          child: Column(
++            crossAxisAlignment: CrossAxisAlignment.stretch,
++            children: [
++              Padding(
++                padding: const EdgeInsets.all(AppSpacing.md),
++                child: Wrap(
++                  alignment: WrapAlignment.spaceBetween,
++                  spacing: AppSpacing.sm,
++                  children: [
++                    const Text(
++                      'Total a pagar (casilla 90)',
++                      style: AppTypography.dataLabel,
++                    ),
++                    Text(
++                      formatCents(form.totalToPay),
++                      key: const Key('forma99030_total'),
++                      style: AppTypography.dataValue,
++                    ),
++                  ],
++                ),
++              ),
++              const Divider(
++                height: 1,
++                thickness: 1,
++                color: AppColors.neutral100,
++              ),
++              InkWell(
++                key: const Key('forma99030_toggle'),
++                onTap: () => setState(() => _open = !_open),
++                child: ConstrainedBox(
++                  constraints: const BoxConstraints(minHeight: 48),
++                  child: Padding(
++                    padding: const EdgeInsets.symmetric(
++                      horizontal: AppSpacing.md,
++                    ),
++                    child: Row(
++                      children: [
++                        Expanded(
++                          child: Text(
++                            _open ? 'Ocultar las casillas' : 'Ver las casillas',
++                            style: AppTypography.link,
++                          ),
++                        ),
++                        AppIcon(
++                          _open
++                              ? LucideIcons.chevronDown
++                              : LucideIcons.chevronRight,
++                          size: 18,
++                          color: AppColors.brand700,
++                        ),
++                      ],
++                    ),
++                  ),
++                ),
++              ),
++              if (_open) ...[
++                const Divider(
++                  height: 1,
++                  thickness: 1,
++                  color: AppColors.neutral100,
++                ),
++                Padding(
++                  padding: const EdgeInsets.all(AppSpacing.sm),
++                  child: SegmentedChoice<Forma99030Section>(
++                    options: [
++                      for (final section in Forma99030Section.values)
++                        (section, section.label),
++                    ],
++                    selected: _section,
++                    onSelected: (section) => setState(() => _section = section),
++                    keyOf: (section) => 'forma99030_section_${section.name}',
++                  ),
++                ),
++                for (final line in forma99030Lines[_section]!)
++                  _LineRow(
++                    form: form,
++                    line: line,
++                    single: _section == Forma99030Section.settlement,
++                  ),
++              ],
++            ],
++          ),
++        ),
++      ],
++    );
++  }
++}
++
++class _LineRow extends StatelessWidget {
++  const _LineRow({
++    required this.form,
++    required this.line,
++    required this.single,
++  });
++
++  final Forma99030 form;
++  final Forma99030Line line;
++
++  /// La tercera parte trae un solo monto por concepto.
++  final bool single;
++
++  @override
++  Widget build(BuildContext context) {
++    final muted = line.kind == Forma99030Kind.notApplicable;
++    final strong = line.kind == Forma99030Kind.calculated;
++    final note = switch (line.kind) {
++      Forma99030Kind.carriedOver => 'Viene de la declaración anterior.',
++      Forma99030Kind.notApplicable => 'No aplica en esta declaración.',
++      _ => null,
++    };
++    return DecoratedBox(
++      key: Key('forma99030_line_${line.item}'),
++      decoration: BoxDecoration(
++        color: line.highlight ? AppColors.neutral50 : null,
++        border: const Border(top: BorderSide(color: AppColors.neutral100)),
++      ),
++      child: Padding(
++        padding: const EdgeInsets.symmetric(
++          horizontal: AppSpacing.md,
++          vertical: AppSpacing.sm,
++        ),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          spacing: AppSpacing.xxs,
++          children: [
++            Text(
++              '${line.item}. ${line.concept}',
++              style: AppTypography.dataLabel.copyWith(
++                color: muted ? AppColors.textSecondary : AppColors.textPrimary,
++                fontWeight: strong || line.highlight ? FontWeight.w700 : null,
++              ),
++            ),
++            if (note != null) Text(note, style: AppTypography.cardDescription),
++            if (line.baseBox case final box?)
++              _BoxAmount(
++                box: box,
++                label: 'Base imponible',
++                cents: form.amountOf(box),
++                strong: strong,
++                muted: muted,
++              ),
++            if (line.taxBox case final box?)
++              _BoxAmount(
++                box: box,
++                label: single ? 'Monto' : 'Impuesto',
++                cents: form.amountOf(box),
++                strong: strong,
++                muted: muted,
++              ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _BoxAmount extends StatelessWidget {
++  const _BoxAmount({
++    required this.box,
++    required this.label,
++    required this.cents,
++    required this.strong,
++    required this.muted,
++  });
++
++  final int box;
++  final String label;
++  final int cents;
++  final bool strong;
++  final bool muted;
++
++  @override
++  Widget build(BuildContext context) {
++    return Wrap(
++      alignment: WrapAlignment.spaceBetween,
++      spacing: AppSpacing.sm,
++      children: [
++        Text('Casilla $box · $label', style: AppTypography.cardDescription),
++        Text(
++          formatCents(cents),
++          key: Key('forma99030_box_$box'),
++          style: AppTypography.dataValue.copyWith(
++            color: muted ? AppColors.textSecondary : null,
++            fontWeight: strong ? FontWeight.w700 : null,
++          ),
++        ),
++      ],
++    );
++  }
++}
+diff --git a/test/features/invoicing/book_test_support.dart b/test/features/invoicing/book_test_support.dart
+index 42a5796..f2f9230 100644
+--- a/test/features/invoicing/book_test_support.dart
++++ b/test/features/invoicing/book_test_support.dart
+@@ -10,6 +10,7 @@ import 'package:seniat/features/invoicing/data/dtos/purchases_book_dto.dart';
+ import 'package:seniat/features/invoicing/data/dtos/sales_book_dto.dart';
+ import 'package:seniat/features/invoicing/domain/books_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
+ 
+ import '../../support/fixtures.dart';
+ 
+@@ -163,6 +164,15 @@ class FakeBooksRepository implements BooksRepository {
+     return Success(core ? null : details[period]);
+   }
+ 
++  /// Las casillas por mes; sin entrada, el core aun no las calcula.
++  final forma99030s = <String, Forma99030>{};
++
++  @override
++  Future<Result<Forma99030?>> forma99030(String taxId, String period) async {
++    calls.add('forma99030:$period');
++    return Success(forma99030s[period]);
++  }
++
+   @override
+   Future<Result<BookPeriod>> closePeriod(String taxId, String period) async {
+     calls.add('close:$period');
+diff --git a/test/features/invoicing/forma99030_test.dart b/test/features/invoicing/forma99030_test.dart
+new file mode 100644
+index 0000000..433e2e2
+--- /dev/null
++++ b/test/features/invoicing/forma99030_test.dart
+@@ -0,0 +1,214 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/features/invoicing/data/books_api.dart';
++import 'package:seniat/features/invoicing/data/dtos/forma99030_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
++import 'package:seniat/features/invoicing/domain/forma99030_layout.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/forma99030_card.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++const _form = Forma99030(
++  period: '202610',
++  boxes: {
++    42: 25000000,
++    43: 4000000,
++    47: 4000000,
++    49: 4000000,
++    36: 1368752,
++    53: 2631248,
++    66: 500000,
++    55: 500000,
++    90: 2131248,
++  },
++);
++
++Future<void> _pump(WidgetTester tester, Forma99030 form) async {
++  tester.view.physicalSize = const Size(400, 3000);
++  tester.view.devicePixelRatio = 1;
++  addTearDown(tester.view.reset);
++  await tester.pumpWidget(
++    MaterialApp(
++      theme: AppTheme.light,
++      home: Scaffold(
++        body: SingleChildScrollView(child: Forma99030Card(form: form)),
++      ),
++    ),
++  );
++}
++
++void main() {
++  group('la forma 99030', () {
++    test('trae los 48 conceptos en orden, del 1 al 48', () {
++      final items = [
++        for (final lines in forma99030Lines.values)
++          for (final line in lines) line.item,
++      ];
++
++      expect(items, [for (var i = 1; i <= 48; i++) i]);
++    });
++
++    test('ninguna casilla se repite y el total a pagar es la 90', () {
++      final all = [
++        for (final lines in forma99030Lines.values)
++          for (final line in lines) ...[
++            ?line.baseBox,
++            ?line.taxBox,
++          ],
++      ];
++
++      expect(all.toSet(), hasLength(all.length));
++      expect(forma99030AllBoxes(), containsAll([42, 43, 53, 60, 90]));
++      final last = forma99030Lines[Forma99030Section.settlement]!.last;
++      expect(last.taxBox, 90);
++      expect(last.highlight, isTrue);
++    });
++
++    test('una casilla que el core no manda vale 0', () {
++      expect(_form.amountOf(42), 25000000);
++      expect(_form.amountOf(60), 0);
++      expect(_form.totalToPay, 2131248);
++    });
++  });
++
++  group('Forma99030Dto', () {
++    test('pasa los bolivares a centimos y ignora lo que no es casilla', () {
++      final form = Forma99030Dto.forma99030({
++        'periodo': '202610',
++        'casillas': {'42': 250000, '43': 40000.5, '90': 0, 'x': 1},
++      }, '202610');
++
++      expect(form!.period, '202610');
++      expect(form.amountOf(42), 25000000);
++      expect(form.amountOf(43), 4000050);
++      expect(form.boxes.keys, isNot(contains(0)));
++      expect(form.boxes, hasLength(3));
++    });
++
++    test('sin casillas no hay planilla', () {
++      expect(Forma99030Dto.forma99030({'periodo': '202610'}, '202610'), isNull);
++      expect(Forma99030Dto.forma99030(null, '202610'), isNull);
++    });
++  });
++
++  group('BooksApi.forma99030', () {
++    late _MockDio dio;
++    late BooksApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = BooksApi(dio);
++    });
++
++    test('pide la planilla del mes y la devuelve', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          BooksApi.forma99030Path,
++          queryParameters: {'periodo': '202610'},
++        ),
++      ).thenAnswer(
++        (_) async => Response(
++          data: {
++            'periodo': '202610',
++            'casillas': {'90': 21312.48},
++          },
++          statusCode: 200,
++          requestOptions: RequestOptions(path: BooksApi.forma99030Path),
++        ),
++      );
++
++      final result = await api.forma99030('V000000010', '202610');
++
++      expect((result as Success<Forma99030?>).value!.totalToPay, 2131248);
++    });
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: BooksApi.forma99030Path);
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          BooksApi.forma99030Path,
++          queryParameters: {'periodo': '202610'},
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.forma99030('V000000010', '202610');
++
++      expect(result, isA<Success<Forma99030?>>());
++      expect((result as Success<Forma99030?>).value, isNull);
++    });
++
++    test('un mes mal escrito no sale a la red', () async {
++      final result = await api.forma99030('V000000010', '2026-10');
++
++      expect((result as Error<Forma99030?>).failure, isA<ValidationFailure>());
++      verifyZeroInteractions(dio);
++    });
++  });
++
++  group('Forma99030Card', () {
++    testWidgets('cerrada muestra el total a pagar y las casillas se piden', (
++      tester,
++    ) async {
++      await _pump(tester, _form);
++
++      expect(find.textContaining('forma 99030 · '), findsOneWidget);
++      expect(find.byKey(const Key('forma99030_total')), findsOneWidget);
++      expect(find.text('Ver las casillas'), findsOneWidget);
++      expect(find.byKey(const Key('forma99030_line_3')), findsNothing);
++    });
++
++    testWidgets('abierta lista los debitos con su casilla y monto', (
++      tester,
++    ) async {
++      await _pump(tester, _form);
++
++      await tester.tap(find.byKey(const Key('forma99030_toggle')));
++      await tester.pumpAndSettle();
++
++      expect(find.text('Ocultar las casillas'), findsOneWidget);
++      expect(find.byKey(const Key('forma99030_line_3')), findsOneWidget);
++      expect(find.text('Casilla 42 · Base imponible'), findsOneWidget);
++      expect(find.text('Casilla 43 · Impuesto'), findsOneWidget);
++      expect(
++        tester.widget<Text>(find.byKey(const Key('forma99030_box_43'))).data,
++        contains('40.000,00'),
++      );
++      expect(find.byKey(const Key('forma99030_line_17')), findsNothing);
++    });
++
++    testWidgets('cada parte muestra sus conceptos y el total a pagar', (
++      tester,
++    ) async {
++      await _pump(tester, _form);
++      await tester.tap(find.byKey(const Key('forma99030_toggle')));
++      await tester.pumpAndSettle();
++
++      await tester.tap(find.byKey(const Key('forma99030_section_credits')));
++      await tester.pumpAndSettle();
++      expect(find.byKey(const Key('forma99030_line_17')), findsOneWidget);
++      expect(find.byKey(const Key('forma99030_line_3')), findsNothing);
++
++      await tester.tap(find.byKey(const Key('forma99030_section_settlement')));
++      await tester.pumpAndSettle();
++      expect(find.byKey(const Key('forma99030_line_48')), findsOneWidget);
++      expect(find.text('Casilla 90 · Monto'), findsOneWidget);
++      expect(
++        tester.widget<Text>(find.byKey(const Key('forma99030_box_90'))).data,
++        contains('21.312,48'),
++      );
++      expect(find.text('No aplica en esta declaración.'), findsWidgets);
++      expect(find.text('Viene de la declaración anterior.'), findsWidgets);
++    });
++  });
++}
+diff --git a/test/features/invoicing/presentation/books_screen_test.dart b/test/features/invoicing/presentation/books_screen_test.dart
+index 0d39d2e..16bf969 100644
+--- a/test/features/invoicing/presentation/books_screen_test.dart
++++ b/test/features/invoicing/presentation/books_screen_test.dart
+@@ -10,6 +10,7 @@ import 'package:seniat/core/profile/taxpayer_identity.dart';
+ import 'package:seniat/core/theme/app_colors.dart';
+ import 'package:seniat/core/theme/app_theme.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
+ import 'package:seniat/features/invoicing/presentation/books_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_books_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+@@ -185,6 +186,32 @@ void main() {
+     });
+   });
+ 
++  group('planilla de la forma 99030', () {
++    testWidgets('sin planilla del core no se dibuja', (tester) async {
++      await _pump(tester);
++      await _selectOctober(tester);
++
++      expect(find.byKey(const Key('forma99030_card')), findsNothing);
++    });
++
++    testWidgets('con planilla del core se dibuja y sigue el mes elegido', (
++      tester,
++    ) async {
++      _repository.forma99030s['202610'] = const Forma99030(
++        period: '202610',
++        boxes: {90: 2131248},
++      );
++      await _pump(tester);
++      expect(find.byKey(const Key('forma99030_card')), findsNothing);
++
++      await _selectOctober(tester);
++
++      expect(find.byKey(const Key('forma99030_card')), findsOneWidget);
++      expect(find.textContaining('forma 99030 · Octubre 2026'), findsOneWidget);
++      expect(_repository.calls, contains('forma99030:202610'));
++    });
++  });
++
+   group('asientos', () {
+     testWidgets('las pestañas cambian la lista y las marcas salen', (
+       tester,
+-- 
+2.56.1.windows.1
+

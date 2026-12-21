@@ -1,0 +1,52 @@
+{
+  "lectura": {
+    "legible": true,
+    "numero": {
+      "valor": "000450",
+      "confianza": 0.97
+    },
+    "control": {
+      "valor": "00-000450",
+      "confianza": 0.97
+    },
+    "fecha": {
+      "valor": "2026-10-19",
+      "confianza": 0.96
+    },
+    "rifReceptor": {
+      "valor": "J-41234567-0",
+      "confianza": 0.95
+    },
+    "nombreReceptor": {
+      "valor": "INVERSIONES LARA 2020, C.A.",
+      "confianza": 0.92
+    },
+    "rifEmisor": {
+      "valor": "J-00000002-2",
+      "confianza": 0.95
+    },
+    "nombreEmisor": {
+      "valor": "INVERSIONES ORINOCO DIGITAL, C.A.",
+      "confianza": 0.94
+    },
+    "items": [
+      {
+        "descripcion": "Honorarios profesionales por servicios de diseño — jornada de taller presencial",
+        "cantidad": 1,
+        "precio": 25000,
+        "alicuota": "G",
+        "confianza": 0.93
+      }
+    ],
+    "totalPapel": {
+      "valor": 29000,
+      "confianza": 0.95
+    },
+    "umbralConfianza": 0.85
+  },
+  "duplicado": {
+    "motivo": "foto",
+    "documentoId": "8688895e-2d5b-4595-bb99-b22b46bb50fb",
+    "numero": "000450"
+  }
+}

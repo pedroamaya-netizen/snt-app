@@ -1,0 +1,442 @@
+{
+  "rif": "V200000971",
+  "nombre": "COMERCIO DE PRUEBA",
+  "periodo": {
+    "codigo": "202611",
+    "etiqueta": "Noviembre - 2026"
+  },
+  "emitidoEl": "2026-11-28T17:05:12.104-04:00",
+  "documentos": 2,
+  "renglones": [
+    {
+      "numeroOperacion": 1,
+      "documentoId": "fa05de49-adaf-459a-90ce-47a5577c872a",
+      "fecha": "2026-11-28",
+      "rif": "J200000972",
+      "nombre": "CLIENTE DE PRUEBA",
+      "numeroPlanillaExportacion": null,
+      "numeroFactura": "000001",
+      "registroMaquinaFiscal": null,
+      "numeroControl": "00-00000001",
+      "numeroNotaDebito": null,
+      "numeroNotaCredito": null,
+      "tipoTransaccion": {
+        "codigo": "01",
+        "etiqueta": "Registro"
+      },
+      "numeroDocumentoAfectado": null,
+      "fechaComprobanteRetencion": null,
+      "numeroComprobanteRetencion": null,
+      "bloque": "CONTRIBUYENTE",
+      "totalVentasConIva": 1310.0,
+      "exentas": 0.0,
+      "exoneradasNoSujetas": 0.0,
+      "baseImponible": 1000.0,
+      "alicuota": 31.0,
+      "impuesto": 310.0,
+      "exportaciones": 0.0,
+      "ivaRetenido": null,
+      "alicuotaEtiqueta": "16 % + 15 % adic.",
+      "ivaGeneralSobreAdicional": 160.0,
+      "ivaAdicional15": 150.0
+    },
+    {
+      "numeroOperacion": 2,
+      "documentoId": "0b5c5f0e-2f4e-4a51-9c39-4c3b8a0c7d21",
+      "fecha": "2026-11-28",
+      "rif": "J200000972",
+      "nombre": "CLIENTE DE PRUEBA",
+      "numeroPlanillaExportacion": null,
+      "numeroFactura": null,
+      "registroMaquinaFiscal": null,
+      "numeroControl": "00-00000002",
+      "numeroNotaDebito": null,
+      "numeroNotaCredito": "000002",
+      "tipoTransaccion": {
+        "codigo": "04",
+        "etiqueta": "Ajuste"
+      },
+      "numeroDocumentoAfectado": "000001",
+      "fechaComprobanteRetencion": null,
+      "numeroComprobanteRetencion": null,
+      "bloque": "CONTRIBUYENTE",
+      "totalVentasConIva": -131.0,
+      "exentas": 0.0,
+      "exoneradasNoSujetas": 0.0,
+      "baseImponible": -100.0,
+      "alicuota": 31.0,
+      "impuesto": -31.0,
+      "exportaciones": 0.0,
+      "ivaRetenido": null,
+      "alicuotaEtiqueta": "16 % + 15 % adic.",
+      "ivaGeneralSobreAdicional": -16.0,
+      "ivaAdicional15": -15.0
+    }
+  ],
+  "totales": {
+    "totalVentasConIva": 1179.0,
+    "contribuyente": {
+      "exentas": 0.0,
+      "exoneradasNoSujetas": 0.0,
+      "baseImponible": 900.0,
+      "impuesto": 279.0
+    },
+    "noContribuyente": {
+      "exentas": 0.0,
+      "exoneradasNoSujetas": 0.0,
+      "baseImponible": 0.0,
+      "impuesto": 0.0
+    },
+    "exportaciones": 0.0,
+    "ivaRetenido": 0.0
+  },
+  "resumen": {
+    "ventasInternasNoGravadas": 0.0,
+    "ventasExportacion": 0.0,
+    "alicuotaGeneral": {
+      "baseImponible": 0.0,
+      "debitoFiscal": 0.0
+    },
+    "alicuotaReducida": {
+      "baseImponible": 0.0,
+      "debitoFiscal": 0.0
+    },
+    "alicuotaGeneralAdicional": {
+      "baseImponible": 900.0,
+      "debitoFiscal": 279.0
+    },
+    "alicuotaGeneralAdicionalDesglose": {
+      "ivaGeneralSobreAdicional": 144.0,
+      "ivaAdicional15": 135.0
+    },
+    "debitoFiscalTotal": 279.0,
+    "ivaRetenido": 0.0,
+    "ajusteDebitosAnteriores": 0.0
+  },
+  "forma30": {
+    "contribuyentes": {
+      "general": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "reducida": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "adicional": {
+        "facturas": {
+          "baseImponible": 1000.0,
+          "impuesto": 310.0,
+          "ivaGeneralSobreAdicional": 160.0,
+          "ivaAdicional15": 150.0
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": 0.0,
+          "ivaAdicional15": 0.0
+        },
+        "notasCredito": {
+          "baseImponible": -100.0,
+          "impuesto": -31.0,
+          "ivaGeneralSobreAdicional": -16.0,
+          "ivaAdicional15": -15.0
+        },
+        "neto": {
+          "baseImponible": 900.0,
+          "impuesto": 279.0,
+          "ivaGeneralSobreAdicional": 144.0,
+          "ivaAdicional15": 135.0
+        }
+      },
+      "exento": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "debitoFiscal": 279.0,
+      "ivaRetenido": 0.0
+    },
+    "noContribuyentes": {
+      "general": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "reducida": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "adicional": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": 0.0,
+          "ivaAdicional15": 0.0
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": 0.0,
+          "ivaAdicional15": 0.0
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": 0.0,
+          "ivaAdicional15": 0.0
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": 0.0,
+          "ivaAdicional15": 0.0
+        }
+      },
+      "exento": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "debitoFiscal": 0.0,
+      "ivaRetenido": 0.0
+    },
+    "total": {
+      "general": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "reducida": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "adicional": {
+        "facturas": {
+          "baseImponible": 1000.0,
+          "impuesto": 310.0,
+          "ivaGeneralSobreAdicional": 160.0,
+          "ivaAdicional15": 150.0
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": 0.0,
+          "ivaAdicional15": 0.0
+        },
+        "notasCredito": {
+          "baseImponible": -100.0,
+          "impuesto": -31.0,
+          "ivaGeneralSobreAdicional": -16.0,
+          "ivaAdicional15": -15.0
+        },
+        "neto": {
+          "baseImponible": 900.0,
+          "impuesto": 279.0,
+          "ivaGeneralSobreAdicional": 144.0,
+          "ivaAdicional15": 135.0
+        }
+      },
+      "exento": {
+        "facturas": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasDebito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "notasCredito": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        },
+        "neto": {
+          "baseImponible": 0.0,
+          "impuesto": 0.0,
+          "ivaGeneralSobreAdicional": null,
+          "ivaAdicional15": null
+        }
+      },
+      "debitoFiscal": 279.0,
+      "ivaRetenido": 0.0
+    }
+  }
+}

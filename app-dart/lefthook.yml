@@ -1,0 +1,42 @@
+# Hooks de git. Se instalan con `lefthook install` (lo hace `make bootstrap`).
+#
+# Criterio: en pre-commit solo va lo que corre en segundos. Los tests NO estan
+# aca a proposito: tardan lo suficiente para que uno empiece a usar
+# `--no-verify`, y un hook que se saltea no protege nada. Los tests son
+# responsabilidad del CI (.gitlab-ci.yml), que corre en cada merge request.
+
+pre-commit:
+  parallel: false
+  commands:
+    format:
+      # Solo los archivos Dart en staging, no todo el proyecto.
+      glob: "*.dart"
+      # Se excluye el codigo generado: lo formatea el generador, no nosotros.
+      exclude:
+        - "**/*.g.dart"
+        - "**/*.freezed.dart"
+      run: fvm dart format --set-exit-if-changed {staged_files}
+      fail_text: |
+        Formato incorrecto. Corregilo con:  make format
+    analyze:
+      # Se analiza el proyecto completo y no solo los archivos en staging: un
+      # cambio en un archivo puede romper otro que no se toco.
+      run: fvm flutter analyze
+      fail_text: |
+        `flutter analyze` encontro problemas. No se mergea con warnings.
+
+pre-push:
+  parallel: true
+  commands:
+    test:
+      # `make test` y no `flutter test`: este ultimo corre tambien los tests
+      # live, que fallan sin la config de dev y cortarian todos los push.
+      run: make test
+      fail_text: |
+        Hay tests en rojo. Corrigelos antes de pushear.
+    tools:
+      # Tests de los scripts de tool/ (Python, solo stdlib). Tardan menos de un
+      # segundo; cuidan el chequeo del binario de cada entrega.
+      run: make test-tools
+      fail_text: |
+        Fallan los tests de tool/. Corrigelos antes de pushear.

@@ -1,0 +1,1046 @@
+From 015f7d99c414d3b0475b84312b5d37e49c235548 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 23:34:01 -0400
+Subject: [PATCH] Cantidades con decimales (hasta 6) en la factura y la
+ proforma
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+La cantidad del ítem admite coma o punto y hasta 6 decimales (antes enteros de 1 a
+99999). El monto de la línea es cantidad por precio con redondeo half-up al céntimo,
+sin errores de coma flotante. La cantidad viaja entera si lo es y con decimales si no.
+La factura desde una orden o guía copia la cantidad con decimales y ya no se bloquea.
+Las notas siguen con cantidades enteras.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  33 ++++-
+ .../invoicing/data/dtos/contingency_dto.dart  |   3 +-
+ .../fiscal_documents_repository_impl.dart     |   3 +-
+ .../invoicing/domain/dispatch_logic.dart      |  37 ++---
+ .../domain/document_detail_logic.dart         |  13 +-
+ .../domain/entities/contingency.dart          |   8 +-
+ .../domain/entities/invoice_draft.dart        |   3 +-
+ .../invoicing/domain/invoice_draft_logic.dart |   2 +-
+ lib/features/invoicing/domain/note_logic.dart |  12 +-
+ .../invoicing/domain/note_signing.dart        |   5 +-
+ .../invoicing/domain/quantity_logic.dart      |  47 +++++++
+ .../presentation/catalog_items_host.dart      |   2 +-
+ .../presentation/screens/document_wizard.dart |  20 +--
+ .../presentation/screens/note_qr_screen.dart  |   4 +-
+ .../widgets/contingency_items_editor.dart     |  33 +++--
+ .../widgets/document_summary_card.dart        |   2 +-
+ .../widgets/note_lines_picker.dart            |   6 +-
+ .../widgets/promotions_editor.dart            |   7 +-
+ .../widgets/quantity_stepper.dart             |  39 ++++--
+ .../domain/contingency_logic_test.dart        |   2 +-
+ .../domain/dispatch_guide_invoice_test.dart   |   5 -
+ .../invoicing/domain/dispatch_logic_test.dart |  22 ---
+ .../invoicing/domain/quantity_logic_test.dart | 132 ++++++++++++++++++
+ .../presentation/document_wizard_test.dart    |  58 ++++----
+ 24 files changed, 345 insertions(+), 153 deletions(-)
+ create mode 100644 lib/features/invoicing/domain/quantity_logic.dart
+ create mode 100644 test/features/invoicing/domain/quantity_logic_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..642b9b4 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2221,8 +2221,8 @@ Cuatro comportamientos del prototipo de Vercel, iguales a los de la web:
+   PAR, KG, TON, LT, M3; UND por defecto) con `CatalogSelectField`. Viaja el código como texto;
+   una unidad que no esté en la lista se conserva como opción (`dispatchUnitOptions`).
+ 
+-Decisiones: la factura de la app solo admite cantidades enteras, así que una línea con decimales
+-llega con la cantidad en blanco para escribirla a mano. El aviso del período cerrado no bloquea
++Decisiones: desde el 18/12 la factura admite cantidades con decimales (ver «Cantidades con decimales
++(18-dic-2026)»), así que una línea con decimales llega con su cantidad tal cual (`2,5`). El aviso del período cerrado no bloquea
+ del todo: es del contribuyente decidir con su contador.
+ 
+ ### Leyenda del documento de origen (14-dic-2026)
+@@ -2305,11 +2305,34 @@ y guía son **el mismo documento** con dos nombres y dos series. Lo que cambió
+ 
+ Problemas conocidos y pendientes:
+ 
+-- **Cantidades con decimales**: la factura de la app solo admite enteras, y la que cita un
+-  despacho tiene que copiar la cantidad exacta. Una línea con decimales bloquea la emisión con un
+-  aviso (`guideInvoiceBlocker`).
++- **Cantidades con decimales**: resuelto el 18/12 (la factura las admite y copia la del despacho; ya no
++  existe `guideInvoiceBlocker`). Las **notas** siguen con cantidades enteras.
+ - Con factura, el asistente no muestra el precio por línea (lo copia el core; calcular el neto en
+   la app quedó afuera).
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++### Cantidades con decimales (18-dic-2026)
++
++Rama `cantidades-decimales`. La cantidad de un ítem de la factura y la proforma admite **hasta 6 decimales**
++(antes solo enteros de 1 a 99999). Decidido por el usuario; el core la acepta.
++
++- **Campo** («¿Cuántos?», `QuantityStepper`, y «Cantidad» de la contingencia): acepta coma o punto, hasta 5
++  enteros y 6 decimales. Los botones − y + suman o restan uno (− no baja una cantidad que ya es 1 o menos).
++  Reglas en `quantity_logic.dart`: `itemQuantityOf` (lee el texto como número, reusando `parseQuantity` de
++  los despachos), `itemQuantityProblem` (indica la cantidad / usa hasta 6 decimales / máximo 99.999).
++- **Monto de la línea** (`amountCentsOf`): cantidad por precio con redondeo half-up al céntimo, sin errores de
++  coma flotante: la cantidad se lleva a millonésimas y se multiplica la parte entera y la fraccionaria por
++  separado (1,005 × Bs. 1,00 = 1,01; con `double` daba 1,00). `ContingencyItem.quantity` pasó de `int` a
++  `double` y `amountCents` usa esa función; el IVA y los totales siguen redondeando por alícuota.
++- **Vista previa, resumen y PDF**: `formatQuantity` muestra «2,5» y «0,000001» (sin notación científica).
++- **JSON**: `cantidad` viaja entera si lo es (`2`) y con decimales si no (`2.5`), `itemQuantityJson`. El
++  texto que firma el teléfono en las notas conserva la forma de antes para las enteras.
++- **Factura desde una orden o guía**: una cantidad con decimales se copia tal cual (`quantityTextOfMicros`) y
++  ya no bloquea la emisión.
++- **Notas**: siguen con cantidades enteras (`NoteLineDraft`, `noteMaxQuantity`); pendiente si el core las
++  admite con decimales.
++- **A acordar con el core**: que `cantidad` acepte hasta 6 decimales en proformas, facturas y notas, y que el
++  XML firmado la escriba con esa precisión. La demo ya lo valida (`items[n].cantidad admite hasta 6
++  decimales`).
+diff --git a/lib/features/invoicing/data/dtos/contingency_dto.dart b/lib/features/invoicing/data/dtos/contingency_dto.dart
+index 46ed073..cc0b242 100644
+--- a/lib/features/invoicing/data/dtos/contingency_dto.dart
++++ b/lib/features/invoicing/data/dtos/contingency_dto.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ 
+ /// JSON de la contingencia del facturador (hoy el mock local) y su mapeo a
+ /// las entities. Los nombres son los del servidor.
+@@ -121,7 +122,7 @@ abstract final class ContingencyDto {
+         for (final i in r.items)
+           {
+             'descripcion': i.description,
+-            'cantidad': i.quantity,
++            'cantidad': itemQuantityJson(i.quantity),
+             'precio': i.priceCents / 100,
+             'alicuota': i.vat.code,
+           },
+diff --git a/lib/features/invoicing/data/fiscal_documents_repository_impl.dart b/lib/features/invoicing/data/fiscal_documents_repository_impl.dart
+index b262f4d..dc76acf 100644
+--- a/lib/features/invoicing/data/fiscal_documents_repository_impl.dart
++++ b/lib/features/invoicing/data/fiscal_documents_repository_impl.dart
+@@ -21,6 +21,7 @@ import 'package:seniat/features/invoicing/domain/entities/invoicing_module.dart'
+ import 'package:seniat/features/invoicing/domain/fiscal_documents_repository.dart';
+ import 'package:seniat/features/invoicing/domain/invoice_draft_logic.dart';
+ import 'package:seniat/features/invoicing/domain/note_signing.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ import 'package:seniat/features/invoicing/domain/signing.dart';
+ 
+ /// [FiscalDocumentsRepository] contra el facturador por el api-gateway
+@@ -272,7 +273,7 @@ class FiscalDocumentsRepositoryImpl implements FiscalDocumentsRepository {
+             for (final item in items)
+               {
+                 'descripcion': noteItemDescription(item.description),
+-                'cantidad': item.quantity,
++                'cantidad': itemQuantityJson(item.quantity),
+                 'precio': item.priceCents / 100,
+                 'alicuota': item.vat.code,
+               },
+diff --git a/lib/features/invoicing/domain/dispatch_logic.dart b/lib/features/invoicing/domain/dispatch_logic.dart
+index 2736d20..ce09007 100644
+--- a/lib/features/invoicing/domain/dispatch_logic.dart
++++ b/lib/features/invoicing/domain/dispatch_logic.dart
+@@ -214,6 +214,17 @@ QuantityMicros? parseQuantity(String text) {
+ /// redondeada a seis decimales.
+ QuantityMicros quantityFromJson(num value) => (value * quantityScale).round();
+ 
++/// La cantidad en millonesimas como texto de campo, sin separador de miles
++/// (`2500000` es `2,5`): la que se lee de vuelta con `itemQuantityOf`.
++String quantityTextOfMicros(QuantityMicros micros) {
++  final whole = micros ~/ quantityScale;
++  final fraction = (micros % quantityScale)
++      .toString()
++      .padLeft(6, '0')
++      .replaceFirst(RegExp(r'0+$'), '');
++  return fraction.isEmpty ? '$whole' : '$whole,$fraction';
++}
++
+ /// [micros] para leer: `2,5`, `10`, `1.250,75`. Sin ceros sobrantes.
+ String formatDispatchQuantity(QuantityMicros micros) {
+   final whole = micros.abs() ~/ quantityScale;
+@@ -359,40 +370,18 @@ typedef GuideInvoiceItem = ({
+ /// uno por linea, en orden (el core exige que coincidan 1:1 en descripcion
+ /// y cantidad, U13), con el precio del documento precargado (U5). Una
+ /// cantidad con decimales se escribe tal cual (`2,5`): la factura de la app
+-/// no la admite y [guideInvoiceBlocker] lo explica.
++/// las admite desde el 18/12.
+ List<GuideInvoiceItem> guideInvoiceItems(Dispatch g) => [
+   for (final line in g.lines)
+     (
+       description: line.description.trim(),
+       quantity: line.quantity % quantityScale == 0
+           ? '${line.quantity ~/ quantityScale}'
+-          : formatDispatchQuantity(line.quantity),
++          : quantityTextOfMicros(line.quantity),
+       priceCents: line.unitPriceCents,
+     ),
+ ];
+ 
+-/// Por que la factura del despacho [g] no se puede emitir desde la app, o
+-/// `null` si se puede. La factura de la app solo admite cantidades enteras
+-/// y la que cita el despacho tiene que copiar la cantidad exacta: una linea
+-/// con decimales la bloquea (problema conocido).
+-String? guideInvoiceBlocker(Dispatch g) {
+-  for (final line in g.lines) {
+-    if (line.quantity % quantityScale != 0) {
+-      return 'La línea ${line.line} lleva '
+-          '${formatDispatchQuantity(line.quantity)} ${line.unit}. La factura '
+-          'de la app solo admite cantidades enteras y la que cita '
+-          '${_this(g.type)} tiene que copiar cada cantidad exacta, así que '
+-          'por ahora no se puede emitir aquí.';
+-    }
+-  }
+-  return null;
+-}
+-
+-String _this(DispatchType type) => switch (type) {
+-  DispatchType.deliveryOrder => 'la orden',
+-  DispatchType.dispatchGuide => 'la guía',
+-};
+-
+ /// El RIF del cliente de la factura del despacho [g]: su destinatario, sin
+ /// guiones. `null` si es el propio emisor (no se factura a si mismo) o si
+ /// no tiene la forma de un RIF o una cedula (`V`, `E`, `J`, `P`, `G`, `C` y
+diff --git a/lib/features/invoicing/domain/document_detail_logic.dart b/lib/features/invoicing/domain/document_detail_logic.dart
+index 9f58b74..92f253e 100644
+--- a/lib/features/invoicing/domain/document_detail_logic.dart
++++ b/lib/features/invoicing/domain/document_detail_logic.dart
+@@ -167,10 +167,15 @@ List<(String, int)> taxRows(FiscalDocumentTotals t) => [
+ ];
+ 
+ /// La cantidad de una linea: `1`, `2,5`.
+-String formatQuantity(double quantity) =>
+-    quantity == quantity.truncateToDouble()
+-    ? quantity.toInt().toString()
+-    : quantity.toString().replaceAll('.', ',');
++String formatQuantity(double quantity) {
++  final micros = (quantity * 1000000).round();
++  final fraction = (micros % 1000000)
++      .toString()
++      .padLeft(6, '0')
++      .replaceFirst(RegExp(r'0+$'), '');
++  final whole = micros ~/ 1000000;
++  return fraction.isEmpty ? '$whole' : '$whole,$fraction';
++}
+ 
+ /// La alicuota de una linea: `IVA 16 %`, `Exento`.
+ String lineRateText(String rateCode) => switch (rateCode) {
+diff --git a/lib/features/invoicing/domain/entities/contingency.dart b/lib/features/invoicing/domain/entities/contingency.dart
+index 0422b1e..6b8fa8d 100644
+--- a/lib/features/invoicing/domain/entities/contingency.dart
++++ b/lib/features/invoicing/domain/entities/contingency.dart
+@@ -8,6 +8,8 @@
+ /// (`nombre`, `tamano` y `sha256`). El servidor no la recibe ni la guarda.
+ library;
+ 
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
++
+ /// Alicuota del IVA de un item: la del papel de la contingencia y la de la
+ /// factura, la proforma y las notas.
+ ///
+@@ -319,8 +321,8 @@ class ContingencyItem {
+   /// Concepto o descripcion.
+   final String description;
+ 
+-  /// Cantidad.
+-  final int quantity;
++  /// Cantidad, con hasta 6 decimales (18/12).
++  final double quantity;
+ 
+   /// Precio unitario sin IVA, en centimos.
+   final int priceCents;
+@@ -339,7 +341,7 @@ class ContingencyItem {
+   final String? discountDescription;
+ 
+   /// El monto de la linea sin rebajar: cantidad por precio.
+-  int get amountCents => quantity * priceCents;
++  int get amountCents => amountCentsOf(quantity, priceCents);
+ 
+   /// El monto de la linea ya rebajado el descuento.
+   int get netCents => amountCents - discountCents;
+diff --git a/lib/features/invoicing/domain/entities/invoice_draft.dart b/lib/features/invoicing/domain/entities/invoice_draft.dart
+index 3ad5895..fd32d3e 100644
+--- a/lib/features/invoicing/domain/entities/invoice_draft.dart
++++ b/lib/features/invoicing/domain/entities/invoice_draft.dart
+@@ -2,6 +2,7 @@ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/entities/exchange_rate.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ 
+ /// Forma de pago de un documento: la moneda en que se paga.
+ enum PaymentForm {
+@@ -238,7 +239,7 @@ class ProformaRequest {
+       for (final item in items)
+         {
+           'descripcion': limitText(item.description, 250),
+-          'cantidad': item.quantity,
++          'cantidad': itemQuantityJson(item.quantity),
+           'precio': item.priceCents / 100,
+           'alicuota': item.vat.code,
+           if (item.hasDiscount) ...{
+diff --git a/lib/features/invoicing/domain/invoice_draft_logic.dart b/lib/features/invoicing/domain/invoice_draft_logic.dart
+index bf22b14..7fb8c8b 100644
+--- a/lib/features/invoicing/domain/invoice_draft_logic.dart
++++ b/lib/features/invoicing/domain/invoice_draft_logic.dart
+@@ -222,7 +222,7 @@ FiscalDocument draftDocument(
+         FiscalDocumentLine(
+           line: i + 1,
+           description: item.description,
+-          quantity: item.quantity.toDouble(),
++          quantity: item.quantity,
+           unitPriceCents: item.priceCents,
+           rateCode: item.vat.code,
+           rateLabel: lineRateText(item.vat.code),
+diff --git a/lib/features/invoicing/domain/note_logic.dart b/lib/features/invoicing/domain/note_logic.dart
+index dc1ac0a..565a4f7 100644
+--- a/lib/features/invoicing/domain/note_logic.dart
++++ b/lib/features/invoicing/domain/note_logic.dart
+@@ -133,7 +133,7 @@ ContingencyItem? noteItemOf(
+   if (vat == null) return null;
+   return ContingencyItem(
+     description: line.description,
+-    quantity: quantity,
++    quantity: quantity.toDouble(),
+     priceCents: priceCents,
+     vat: vat,
+   );
+@@ -170,7 +170,7 @@ FiscalDocument noteDraftDocument({
+ }) {
+   final base = <VatRate, int>{for (final r in VatRate.values) r: 0};
+   for (final item in items) {
+-    base[item.vat] = base[item.vat]! + item.quantity * item.priceCents;
++    base[item.vat] = base[item.vat]! + item.amountCents;
+   }
+   int vatOf(VatRate rate) => (base[rate]! * rate.percent + 50) ~/ 100;
+   final totals = computeTotals(items);
+@@ -191,11 +191,11 @@ FiscalDocument noteDraftDocument({
+         FiscalDocumentLine(
+           line: i + 1,
+           description: item.description,
+-          quantity: item.quantity.toDouble(),
++          quantity: item.quantity,
+           unitPriceCents: item.priceCents,
+           rateCode: item.vat.code,
+           rateLabel: lineRateText(item.vat.code),
+-          amountCents: item.quantity * item.priceCents,
++          amountCents: item.amountCents,
+         ),
+     ],
+     pricesIncludeVat: false,
+@@ -327,7 +327,7 @@ NoteQrItems noteItemsFromQr(FiscalDocument invoice, NoteQrData data) {
+           items.add(
+             ContingencyItem(
+               description: line.description,
+-              quantity: quantity,
++              quantity: quantity.toDouble(),
+               priceCents: price,
+               vat: vat,
+             ),
+@@ -343,7 +343,7 @@ NoteQrItems noteItemsFromQr(FiscalDocument invoice, NoteQrData data) {
+       items.add(
+         ContingencyItem(
+           description: line.description,
+-          quantity: line.quantity.toInt(),
++          quantity: line.quantity,
+           priceCents: line.unitPriceCents,
+           vat: vat,
+         ),
+diff --git a/lib/features/invoicing/domain/note_signing.dart b/lib/features/invoicing/domain/note_signing.dart
+index d5f2cfb..38cb88b 100644
+--- a/lib/features/invoicing/domain/note_signing.dart
++++ b/lib/features/invoicing/domain/note_signing.dart
+@@ -25,6 +25,7 @@ library;
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_note.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoice_draft.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ 
+ /// La descripcion de un item de la nota tal como viaja al core: recortada a
+ /// su limite de 250. El texto que se firma usa la misma.
+@@ -72,6 +73,6 @@ String noteSigningIntent({
+   return lines.join('\n');
+ }
+ 
+-String _itemLine(String description, int quantity, int cents, String vat) =>
+-    'item=${description.length}:$description|$quantity|'
++String _itemLine(String description, double quantity, int cents, String vat) =>
++    'item=${description.length}:$description|${itemQuantityJson(quantity)}|'
+     '${centsAsDecimal(cents)}|$vat';
+diff --git a/lib/features/invoicing/domain/quantity_logic.dart b/lib/features/invoicing/domain/quantity_logic.dart
+new file mode 100644
+index 0000000..3edec6e
+--- /dev/null
++++ b/lib/features/invoicing/domain/quantity_logic.dart
+@@ -0,0 +1,47 @@
++import 'package:seniat/features/invoicing/domain/dispatch_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
++
++/// Cantidades con decimales en los items de la factura (18/12/2026): el core
++/// acepta hasta 6. Comparte con los despachos la lectura en millonesimas
++/// (`parseQuantity`) y el texto (`formatDispatchQuantity`).
++///
++/// El monto de la linea es cantidad por precio con redondeo half-up al
++/// centimo, sin errores de coma flotante: la cantidad se lleva a millonesimas
++/// (enteros) antes de multiplicar.
++const maxItemQuantity = 99999;
++
++/// La cantidad escrita [text] como numero, o `null` si no sirve.
++double? itemQuantityOf(String text) {
++  final micros = parseQuantity(text);
++  return micros == null ? null : micros / quantityScale;
++}
++
++/// Lo que esta mal en la cantidad escrita de un item, o `null` si sirve:
++/// mayor que cero, hasta 6 decimales y no mas de [maxItemQuantity].
++String? itemQuantityProblem(String text) {
++  final micros = parseQuantity(text);
++  if (micros == null) {
++    return text.trim().isEmpty || RegExp(r'^[0.,]+$').hasMatch(text.trim())
++        ? 'Indica la cantidad.'
++        : 'Usa un número, con hasta 6 decimales.';
++  }
++  if (micros > maxItemQuantity * quantityScale) return 'Máximo 99.999.';
++  return null;
++}
++
++/// El monto en centimos de [quantity] unidades a [priceCents] cada una, con
++/// redondeo half-up al centimo.
++int amountCentsOf(double quantity, int priceCents) {
++  final micros = (quantity * quantityScale).round();
++  final whole = micros ~/ quantityScale;
++  final fraction = micros % quantityScale;
++  // La parte entera y la fraccionaria por separado: no desborda aunque el
++  // precio sea muy alto.
++  return whole * priceCents +
++      (fraction * priceCents + quantityScale ~/ 2) ~/ quantityScale;
++}
++
++/// La cantidad para el JSON: entera si lo es (`2`), si no con sus decimales
++/// (`1.5`).
++num itemQuantityJson(double quantity) =>
++    quantity == quantity.truncateToDouble() ? quantity.toInt() : quantity;
+diff --git a/lib/features/invoicing/presentation/catalog_items_host.dart b/lib/features/invoicing/presentation/catalog_items_host.dart
+index b29ef88..589be57 100644
+--- a/lib/features/invoicing/presentation/catalog_items_host.dart
++++ b/lib/features/invoicing/presentation/catalog_items_host.dart
+@@ -93,7 +93,7 @@ mixin CatalogItemsHost<W extends ConsumerStatefulWidget> on ConsumerState<W> {
+     id: nextItemId(),
+     description: product.name,
+     vat: product.vat,
+-    quantity: quantity,
++    quantity: quantity.toDouble(),
+     origin: _origin(catalog, product, combo),
+   );
+ 
+diff --git a/lib/features/invoicing/presentation/screens/document_wizard.dart b/lib/features/invoicing/presentation/screens/document_wizard.dart
+index 2f4f730..6f49e3e 100644
+--- a/lib/features/invoicing/presentation/screens/document_wizard.dart
++++ b/lib/features/invoicing/presentation/screens/document_wizard.dart
+@@ -78,8 +78,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/reference_currenc
+ /// de esa orden de entrega o guia de despacho: la cita, copia sus lineas 1:1
+ /// (descripcion y cantidad fijas, sin agregar ni quitar, U13) con sus
+ /// precios precargados y editables (U5), y busca a su destinatario como
+-/// cliente. Una cantidad con decimales bloquea la emision
+-/// (`guideInvoiceBlocker`): la factura de la app solo admite enteras. Al
++/// cliente. Una cantidad con decimales se copia tal cual (hasta 6, 18/12). Al
+ /// emitirse, el core vincula el despacho.
+ class DocumentWizard extends ConsumerStatefulWidget {
+   /// Crea el asistente.
+@@ -236,12 +235,6 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+   /// Las lineas copian las del despacho 1:1 («Facturar esta orden/guía»).
+   bool get _fixedLines => widget.fromGuide != null && _guide != null;
+ 
+-  /// Por que no se puede emitir la factura del despacho, o `null`.
+-  String? get _blocker => switch (_guide) {
+-    final g? when _fixedLines => guideInvoiceBlocker(g),
+-    _ => null,
+-  };
+-
+   @override
+   void dispose() {
+     _rif.dispose();
+@@ -575,7 +568,6 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+   /// errores.
+   bool _itemsReady() {
+     setState(() => _showErrors = true);
+-    if (_blocker != null) return false;
+     return _drafts.every((d) => d.isValid) &&
+         _promotions.every((p) => promotionProblem(p, _drafts) == null);
+   }
+@@ -1128,12 +1120,6 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+   /// a la revision (la proforma).
+   List<Widget> _itemsStep(DraftContext context) => [
+     if (!_proforma && _citesGuide) _guideNotice(),
+-    if (_blocker case final blocker?)
+-      InfoBanner.error(
+-        key: const Key('draft_from_guide_blocked'),
+-        title: 'Esta factura no se puede emitir desde la app',
+-        message: blocker,
+-      ),
+     ContingencyItemsEditor(
+       items: _drafts,
+       doubtful: const {},
+@@ -1189,9 +1175,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+         key: const Key('draft_charge'),
+         label: 'Cobrar ${formatCents(_totals.totalCents)}',
+         icon: LucideIcons.fingerprint,
+-        onPressed: _blocker != null
+-            ? null
+-            : () => unawaited(_signing.run(() => _charge(context))),
++        onPressed: () => unawaited(_signing.run(() => _charge(context))),
+       ),
+       _switchCard(),
+     ],
+diff --git a/lib/features/invoicing/presentation/screens/note_qr_screen.dart b/lib/features/invoicing/presentation/screens/note_qr_screen.dart
+index 249736f..353b99d 100644
+--- a/lib/features/invoicing/presentation/screens/note_qr_screen.dart
++++ b/lib/features/invoicing/presentation/screens/note_qr_screen.dart
+@@ -364,8 +364,8 @@ class _ReviewState extends ConsumerState<_Review> {
+               (
+                 item.quantity == 1
+                     ? item.description
+-                    : '${item.description} x ${item.quantity}',
+-                formatCents(item.quantity * item.priceCents),
++                    : '${item.description} x ${formatQuantity(item.quantity)}',
++                formatCents(item.amountCents),
+               ),
+           ],
+         ),
+diff --git a/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart b/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
+index 11c2694..b04a542 100644
+--- a/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
++++ b/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
+@@ -12,7 +12,9 @@ import 'package:seniat/core/widgets/app_text_link.dart';
+ import 'package:seniat/core/widgets/segmented_choice.dart';
+ import 'package:seniat/core/widgets/status_tag.dart';
+ import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
++import 'package:seniat/features/invoicing/domain/document_detail_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/bolivares_amount.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/catalog_item_support.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
+@@ -37,9 +39,9 @@ class ContingencyItemDraft {
+     required String description,
+     required this.vat,
+     required this.origin,
+-    int quantity = 1,
++    double quantity = 1,
+   }) : description = TextEditingController(text: description),
+-       quantity = TextEditingController(text: '$quantity'),
++       quantity = TextEditingController(text: formatQuantity(quantity)),
+        price = TextEditingController(),
+        showsQuantity = quantity != 1;
+ 
+@@ -47,7 +49,9 @@ class ContingencyItemDraft {
+   ContingencyItemDraft.read(ReadItem item, {required this.id})
+     : vat = item.vat,
+       description = TextEditingController(text: item.description),
+-      quantity = TextEditingController(text: '${item.quantity}'),
++      quantity = TextEditingController(
++        text: formatQuantity(item.quantity.toDouble()),
++      ),
+       price = TextEditingController(text: textOfCents(item.priceCents));
+ 
+   /// Identificador de la fila.
+@@ -82,14 +86,16 @@ class ContingencyItemDraft {
+   bool showsQuantity = false;
+ 
+   /// La cantidad escrita; cero si no hay.
+-  int get quantityValue => int.tryParse(quantity.text) ?? 0;
++  double get quantityValue => itemQuantityOf(quantity.text) ?? 0;
+ 
+   /// El precio en centimos.
+   int get priceCents => centsOfText(price.text);
+ 
+   /// Si la fila se puede registrar.
+   bool get isValid =>
+-      description.text.trim().isNotEmpty && quantityValue > 0 && priceCents > 0;
++      description.text.trim().isNotEmpty &&
++      itemQuantityProblem(quantity.text) == null &&
++      priceCents > 0;
+ 
+   /// El item de dominio.
+   ContingencyItem toItem() => ContingencyItem(
+@@ -399,14 +405,11 @@ class _ItemCard extends StatelessWidget {
+     key: Key('contingency_item_quantity_$index'),
+     label: 'Cantidad',
+     controller: item.quantity,
+-    keyboardType: TextInputType.number,
++    keyboardType: const TextInputType.numberWithOptions(decimal: true),
+     inputFormatters: [
+-      FilteringTextInputFormatter.digitsOnly,
+-      LengthLimitingTextInputFormatter(5),
++      FilteringTextInputFormatter.allow(RegExp(r'^\d{0,5}([.,]\d{0,6})?$')),
+     ],
+-    errorText: showErrors && item.quantityValue < 1
+-        ? 'Indica la cantidad.'
+-        : null,
++    errorText: showErrors ? itemQuantityProblem(item.quantity.text) : null,
+     onChanged: (_) => onChanged(),
+   );
+ 
+@@ -490,12 +493,12 @@ class _ItemCard extends StatelessWidget {
+             keyOf: (name) => 'contingency_item_${name}_$index',
+             controller: item.quantity,
+             value: item.quantityValue,
+-            errorText: showErrors && item.quantityValue < 1
+-                ? 'Indica la cantidad.'
++            errorText: showErrors
++                ? itemQuantityProblem(item.quantity.text)
+                 : null,
+             onChanged: onChanged,
+             onStep: (value) {
+-              item.quantity.text = '$value';
++              item.quantity.text = formatQuantity(value);
+               onChanged();
+             },
+           ),
+@@ -522,7 +525,7 @@ class _ItemCard extends StatelessWidget {
+         Expanded(
+           child: BolivaresAmount(
+             key: Key('contingency_item_amount_$index'),
+-            cents: item.quantityValue * item.priceCents,
++            cents: amountCentsOf(item.quantityValue, item.priceCents),
+             style: AppTypography.dataValue,
+           ),
+         ),
+diff --git a/lib/features/invoicing/presentation/widgets/document_summary_card.dart b/lib/features/invoicing/presentation/widgets/document_summary_card.dart
+index 071ca66..b6bfc35 100644
+--- a/lib/features/invoicing/presentation/widgets/document_summary_card.dart
++++ b/lib/features/invoicing/presentation/widgets/document_summary_card.dart
+@@ -184,7 +184,7 @@ class DocumentSummaryCard extends StatelessWidget {
+           TextSpan(
+             children: [
+               TextSpan(
+-                text: '${item.quantity} ×',
++                text: '${formatQuantity(item.quantity)} ×',
+                 style: AppTypography.dataLabel,
+               ),
+               TextSpan(text: ' ${_lineName(item, i)}'),
+diff --git a/lib/features/invoicing/presentation/widgets/note_lines_picker.dart b/lib/features/invoicing/presentation/widgets/note_lines_picker.dart
+index 3ecd67a..986746b 100644
+--- a/lib/features/invoicing/presentation/widgets/note_lines_picker.dart
++++ b/lib/features/invoicing/presentation/widgets/note_lines_picker.dart
+@@ -150,12 +150,14 @@ class NoteLinesPicker extends StatelessWidget {
+                   QuantityStepper(
+                     keyOf: (name) => 'note_line_${name}_${line.line}',
+                     controller: draft.quantity,
+-                    value: draft.quantityValue,
++                    value: draft.quantityValue.toDouble(),
++                    // Las notas siguen con cantidades enteras.
++                    decimals: false,
+                     max: noteLineMaxQuantity(kind, line),
+                     errorText: quantityError,
+                     onChanged: onChanged,
+                     onStep: (value) {
+-                      draft.quantity.text = '$value';
++                      draft.quantity.text = '${value.toInt()}';
+                       onChanged();
+                     },
+                   ),
+diff --git a/lib/features/invoicing/presentation/widgets/promotions_editor.dart b/lib/features/invoicing/presentation/widgets/promotions_editor.dart
+index 3c10720..c1fb6e2 100644
+--- a/lib/features/invoicing/presentation/widgets/promotions_editor.dart
++++ b/lib/features/invoicing/presentation/widgets/promotions_editor.dart
+@@ -10,6 +10,7 @@ import 'package:seniat/core/widgets/app_text_link.dart';
+ import 'package:seniat/features/invoicing/domain/document_totals_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_items_editor.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/option_select_field.dart';
+@@ -55,7 +56,7 @@ String? promotionProblem(
+   if (item == null) return 'Elige el producto.';
+   return discountAmountProblem(
+         promotion.amountCents,
+-        item.quantityValue * item.priceCents,
++        amountCentsOf(item.quantityValue, item.priceCents),
+       ) ??
+       discountDescriptionProblem(promotion.description.text);
+ }
+@@ -209,7 +210,9 @@ class PromotionsEditor extends StatelessWidget {
+   Widget _promotion(PromotionDraft promotion) {
+     final choices = _choices(promotion);
+     final item = _itemOf(promotion, items);
+-    final lineCents = item == null ? 0 : item.quantityValue * item.priceCents;
++    final lineCents = item == null
++        ? 0
++        : amountCentsOf(item.quantityValue, item.priceCents);
+     final selected = [
+       for (final (choice, label) in choices)
+         if (choice.id == promotion.itemId) label,
+diff --git a/lib/features/invoicing/presentation/widgets/quantity_stepper.dart b/lib/features/invoicing/presentation/widgets/quantity_stepper.dart
+index 6d81b09..ec0c2f1 100644
+--- a/lib/features/invoicing/presentation/widgets/quantity_stepper.dart
++++ b/lib/features/invoicing/presentation/widgets/quantity_stepper.dart
+@@ -5,11 +5,13 @@ import 'package:seniat/core/theme/app_icon_data.dart';
+ import 'package:seniat/core/theme/lucide_icons.g.dart';
+ import 'package:seniat/core/widgets/app_icon.dart';
+ import 'package:seniat/core/widgets/app_text_field.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
+ 
+ /// La cantidad en un solo campo, con el boton - a la izquierda y el + a la
+-/// derecha dentro del mismo borde. Sigue editable a mano; - no baja de 1 y
+-/// + no pasa de [max]. Lo usan los items del documento y las lineas de una
+-/// nota.
++/// derecha dentro del mismo borde. Sigue editable a mano, con decimales
++/// (hasta 6, 18/12); - no deja la cantidad en cero o menos y + no pasa de
++/// [max]. Los botones suman o restan uno. Lo usan los items del documento y
++/// las lineas de una nota.
+ class QuantityStepper extends StatelessWidget {
+   /// Crea el campo.
+   const QuantityStepper({
+@@ -22,10 +24,14 @@ class QuantityStepper extends StatelessWidget {
+     super.key,
+     this.label = '¿Cuántos?',
+     this.max = maxQuantity,
++    this.decimals = true,
+   });
+ 
+-  /// El tope del campo: cinco digitos.
+-  static const maxQuantity = 99999;
++  /// El tope del campo: cinco digitos enteros.
++  static const int maxQuantity = maxItemQuantity;
++
++  /// Si acepta decimales. Las notas solo piden enteras.
++  final bool decimals;
+ 
+   /// La llave de cada parte (`quantity`, `decrease`, `increase`): cada
+   /// pantalla conserva las suyas para sus pruebas.
+@@ -35,7 +41,7 @@ class QuantityStepper extends StatelessWidget {
+   final TextEditingController controller;
+ 
+   /// La cantidad escrita (0 si esta vacia).
+-  final int value;
++  final double value;
+ 
+   /// El error a mostrar, o `null`.
+   final String? errorText;
+@@ -44,7 +50,7 @@ class QuantityStepper extends StatelessWidget {
+   final VoidCallback onChanged;
+ 
+   /// Al tocar - o +, con la cantidad nueva.
+-  final ValueChanged<int> onStep;
++  final ValueChanged<double> onStep;
+ 
+   /// La etiqueta del campo.
+   final String label;
+@@ -56,7 +62,7 @@ class QuantityStepper extends StatelessWidget {
+     required String keyName,
+     required String tooltip,
+     required AppIconData icon,
+-    required int? target,
++    required double? target,
+   }) => IconButton(
+     key: Key(keyOf(keyName)),
+     tooltip: tooltip,
+@@ -78,11 +84,18 @@ class QuantityStepper extends StatelessWidget {
+     key: Key(keyOf('quantity')),
+     label: label,
+     controller: controller,
+-    keyboardType: TextInputType.number,
++    keyboardType: decimals
++        ? const TextInputType.numberWithOptions(decimal: true)
++        : TextInputType.number,
+     textAlign: TextAlign.center,
+     inputFormatters: [
+-      FilteringTextInputFormatter.digitsOnly,
+-      LengthLimitingTextInputFormatter(5),
++      if (decimals)
++        // Hasta 5 enteros y 6 decimales, con coma o punto.
++        FilteringTextInputFormatter.allow(RegExp(r'^\d{0,5}([.,]\d{0,6})?$'))
++      else ...[
++        FilteringTextInputFormatter.digitsOnly,
++        LengthLimitingTextInputFormatter(5),
++      ],
+     ],
+     errorText: errorText,
+     onChanged: (_) => onChanged(),
+@@ -96,7 +109,9 @@ class QuantityStepper extends StatelessWidget {
+       keyName: 'increase',
+       tooltip: 'Agregar uno',
+       icon: LucideIcons.plus,
+-      target: value < max ? (value < 1 ? 1 : value + 1) : null,
++      target: value < max
++          ? (value < 1 ? 1 : (value + 1).clamp(1, max) + 0.0)
++          : null,
+     ),
+   );
+ }
+diff --git a/test/features/invoicing/domain/contingency_logic_test.dart b/test/features/invoicing/domain/contingency_logic_test.dart
+index e545db0..a790e6b 100644
+--- a/test/features/invoicing/domain/contingency_logic_test.dart
++++ b/test/features/invoicing/domain/contingency_logic_test.dart
+@@ -7,7 +7,7 @@ import '../contingency_test_support.dart';
+ ContingencyItem _item(int qty, int price, [VatRate vat = VatRate.general]) =>
+     ContingencyItem(
+       description: 'x',
+-      quantity: qty,
++      quantity: qty.toDouble(),
+       priceCents: price,
+       vat: vat,
+     );
+diff --git a/test/features/invoicing/domain/dispatch_guide_invoice_test.dart b/test/features/invoicing/domain/dispatch_guide_invoice_test.dart
+index da2cfdd..da6dd1b 100644
+--- a/test/features/invoicing/domain/dispatch_guide_invoice_test.dart
++++ b/test/features/invoicing/domain/dispatch_guide_invoice_test.dart
+@@ -112,11 +112,6 @@ void main() {
+         (description: 'Tornillos', quantity: '2,5', priceCents: null),
+         (description: '', quantity: '1', priceCents: null),
+       ]);
+-      expect(guideInvoiceBlocker(guide), contains('La línea 2 lleva 2,5'));
+-    });
+-
+-    test('sin decimales no hay bloqueo', () {
+-      expect(guideInvoiceBlocker(_guide(lines: [_line(1, 3, 'Mesa')])), isNull);
+     });
+ 
+     test('el cliente es el destinatario, sin guiones', () {
+diff --git a/test/features/invoicing/domain/dispatch_logic_test.dart b/test/features/invoicing/domain/dispatch_logic_test.dart
+index a007c93..7f336a5 100644
+--- a/test/features/invoicing/domain/dispatch_logic_test.dart
++++ b/test/features/invoicing/domain/dispatch_logic_test.dart
+@@ -339,28 +339,6 @@ void main() {
+         (description: 'Tornillos', quantity: '2,5', priceCents: 10000),
+       ]);
+     });
+-
+-    test('una cantidad con decimales bloquea la emision', () {
+-      expect(
+-        guideInvoiceBlocker(saleDispatch()),
+-        allOf(contains('2,5 CAJA'), contains('cantidades enteras')),
+-      );
+-      expect(
+-        guideInvoiceBlocker(
+-          sampleDispatch(
+-            lines: [
+-              {
+-                'linea': 1,
+-                'cantidad': 3,
+-                'unidad': 'UND',
+-                'descripcion': 'Silla',
+-              },
+-            ],
+-          ),
+-        ),
+-        isNull,
+-      );
+-    });
+   });
+ 
+   group('despacho citado', () {
+diff --git a/test/features/invoicing/domain/quantity_logic_test.dart b/test/features/invoicing/domain/quantity_logic_test.dart
+new file mode 100644
+index 0000000..4af5700
+--- /dev/null
++++ b/test/features/invoicing/domain/quantity_logic_test.dart
+@@ -0,0 +1,132 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/features/invoicing/domain/contingency_logic.dart';
++import 'package:seniat/features/invoicing/domain/document_detail_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_note.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoice_draft.dart';
++import 'package:seniat/features/invoicing/domain/note_signing.dart';
++import 'package:seniat/features/invoicing/domain/quantity_logic.dart';
++
++ContingencyItem _item(double quantity, int priceCents) => ContingencyItem(
++  description: 'Tela',
++  quantity: quantity,
++  priceCents: priceCents,
++  vat: VatRate.general,
++);
++
++void main() {
++  group('itemQuantityOf', () {
++    test('reads comma or point, with up to six decimals', () {
++      expect(itemQuantityOf('2'), 2);
++      expect(itemQuantityOf('2,5'), 2.5);
++      expect(itemQuantityOf('2.5'), 2.5);
++      expect(itemQuantityOf('0,000001'), 0.000001);
++      expect(itemQuantityOf('12,345678'), 12.345678);
++    });
++
++    test('is null when it is not a number', () {
++      expect(itemQuantityOf(''), isNull);
++      expect(itemQuantityOf('abc'), isNull);
++      expect(itemQuantityOf('1,2,3'), isNull);
++      expect(itemQuantityOf('1,1234567'), isNull);
++    });
++  });
++
++  group('itemQuantityProblem', () {
++    test('accepts what is above zero up to 99.999', () {
++      for (final ok in ['1', '0,5', '0,000001', '2.75', '99999', '99999,5']) {
++        // 99999,5 pasa del maximo: se prueba aparte.
++        if (ok == '99999,5') continue;
++        expect(itemQuantityProblem(ok), isNull, reason: ok);
++      }
++    });
++
++    test('rejects empty, zero, too many decimals and too big', () {
++      expect(itemQuantityProblem(''), 'Indica la cantidad.');
++      expect(itemQuantityProblem('0'), 'Indica la cantidad.');
++      expect(itemQuantityProblem('0,0'), 'Indica la cantidad.');
++      expect(
++        itemQuantityProblem('1,1234567'),
++        'Usa un número, con hasta 6 decimales.',
++      );
++      expect(itemQuantityProblem('99999,5'), 'Máximo 99.999.');
++      expect(itemQuantityProblem('100000'), 'Máximo 99.999.');
++    });
++  });
++
++  group('amountCentsOf (half-up al centimo, sin errores de coma flotante)', () {
++    test('whole quantities are as before', () {
++      expect(amountCentsOf(3, 1050), 3150);
++      expect(amountCentsOf(1, 1), 1);
++    });
++
++    test('decimals multiply exactly', () {
++      expect(amountCentsOf(2.5, 1000), 2500);
++      expect(amountCentsOf(0.25, 10000), 2500);
++      expect(amountCentsOf(1.5, 333), 500); // 499,5 sube a 500.
++    });
++
++    test('rounds half up at the cent', () {
++      // 1,005 x Bs. 1,00 = 100,5 centimos: sube a 101 (con double daba 100).
++      expect(amountCentsOf(1.005, 100), 101);
++      expect(amountCentsOf(0.333333, 300), 100);
++      expect(amountCentsOf(0.000001, 100), 0);
++      expect(amountCentsOf(0.000005, 100000), 1);
++    });
++
++    test('does not overflow with a very high price', () {
++      expect(amountCentsOf(99999.999999, 100000000000), 9999999999900000);
++    });
++
++    test('the item and the totals use it', () {
++      final item = _item(1.005, 100);
++      expect(item.amountCents, 101);
++      expect(computeTotals([item]).baseCents, 101);
++    });
++  });
++
++  group('formatQuantity', () {
++    test('no trailing zeros and a comma', () {
++      expect(formatQuantity(1), '1');
++      expect(formatQuantity(2.5), '2,5');
++      expect(formatQuantity(0.000001), '0,000001');
++      expect(formatQuantity(1000.25), '1000,25');
++    });
++  });
++
++  group('itemQuantityJson', () {
++    test('whole goes without decimals', () {
++      expect(itemQuantityJson(2), 2);
++      expect(itemQuantityJson(2), isA<int>());
++      expect(itemQuantityJson(2.5), 2.5);
++    });
++
++    test('the proforma request carries cantidad as a number', () {
++      final request = ProformaRequest(
++        issuer: const FiscalParty(taxId: 'J000000011', name: 'EMISOR C.A.'),
++        receiver: const FiscalParty(taxId: 'J403456789', name: 'CLIENTE C.A.'),
++        place: 'Caracas',
++        items: [_item(2.5, 1000), _item(3, 500)],
++        form: PaymentForm.bolivares,
++        condition: PaymentCondition.cash,
++      );
++      final items = request.toJson()['items'] as List;
++      expect((items[0] as Map)['cantidad'], 2.5);
++      expect((items[1] as Map)['cantidad'], 3);
++    });
++
++    test('the signed text of a note keeps whole quantities as before', () {
++      final text = noteSigningIntent(
++        kind: NoteKind.credit,
++        invoiceId: 'inv-1',
++        reason: 'Devolución',
++        items: [_item(2, 1000)],
++        idempotencyKey: 'k',
++        adjustmentType: NoteAdjustmentType.returned,
++      );
++      expect(text, matches(RegExp(r'item=4:Tela\|2\|10(\.0)?\|G')));
++      expect(text, isNot(contains('|2.0|')));
++    });
++  });
++}
+diff --git a/test/features/invoicing/presentation/document_wizard_test.dart b/test/features/invoicing/presentation/document_wizard_test.dart
+index 30884e2..c942e5c 100644
+--- a/test/features/invoicing/presentation/document_wizard_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_test.dart
+@@ -1585,32 +1585,42 @@ void main() {
+       ).called(1);
+     });
+ 
+-    testWidgets('una cantidad con decimales bloquea la factura del despacho', (
+-      tester,
+-    ) async {
+-      final dispatches = MockDispatchRepository();
+-      when(() => _repository.taxpayer('J412345678')).thenAnswer(
+-        (_) async => const Success(
+-          FiscalParty(
+-            taxId: 'J-41234567-8',
+-            name: 'MANUFACTURAS ARAGUA C.A.',
+-            address: 'ZONA INDUSTRIAL, MARACAY',
++    testWidgets(
++      'una cantidad con decimales del despacho se copia y se puede emitir (18/12)',
++      (
++        tester,
++      ) async {
++        final dispatches = MockDispatchRepository();
++        when(() => _repository.taxpayer('J412345678')).thenAnswer(
++          (_) async => const Success(
++            FiscalParty(
++              taxId: 'J-41234567-8',
++              name: 'MANUFACTURAS ARAGUA C.A.',
++              address: 'ZONA INDUSTRIAL, MARACAY',
++            ),
+           ),
+-        ),
+-      );
+-      await _pump(tester, fromGuide: sampleDispatch(), dispatches: dispatches);
+-      await _tap(tester, 'draft_continue');
++        );
++        await _pump(
++          tester,
++          fromGuide: sampleDispatch(),
++          dispatches: dispatches,
++        );
++        await _tap(tester, 'draft_continue');
+ 
+-      expect(
+-        find.byKey(const Key('draft_from_guide_blocked')),
+-        findsOneWidget,
+-      );
+-      expect(find.textContaining('2,5 KG'), findsOneWidget);
+-      final charge = tester.widget<AppButton>(
+-        find.byKey(const Key('draft_charge')),
+-      );
+-      expect(charge.onPressed, isNull);
+-    });
++        expect(find.byKey(const Key('draft_from_guide_blocked')), findsNothing);
++        final quantity = tester.widget<TextField>(
++          find.descendant(
++            of: find.byKey(const Key('contingency_item_quantity_1')),
++            matching: find.byType(TextField),
++          ),
++        );
++        expect(quantity.controller!.text, '2,5');
++        final charge = tester.widget<AppButton>(
++          find.byKey(const Key('draft_charge')),
++        );
++        expect(charge.onPressed, isNotNull);
++      },
++    );
+ 
+     testWidgets('«Facturar esta orden» avisa que cita la orden', (
+       tester,
+-- 
+2.56.1.windows.1
+

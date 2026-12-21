@@ -1,0 +1,24 @@
+# Excepciones de gitleaks por huella (commit:archivo:regla:linea). Solo hallazgos
+# revisados; un secreto nuevo, aun en el mismo archivo, sigue bloqueando.
+# Revisado 2026-12-10 (DEVOPS-68).
+
+# google-services.json de cada flavor: la API key de Firebase del cliente Android.
+# No es un secreto (viaja dentro del APK); se protege con las restricciones de la
+# key en Google Cloud (paquete + huella del certificado).
+af682ca0e2b554894c98b96d9913f19fd0d8ac93:android/app/src/dev/google-services.json:gcp-api-key:18
+af682ca0e2b554894c98b96d9913f19fd0d8ac93:android/app/src/prod/google-services.json:gcp-api-key:18
+af682ca0e2b554894c98b96d9913f19fd0d8ac93:android/app/src/staging/google-services.json:gcp-api-key:18
+
+# Tests: el vector de firma de notas compartido con la web (docs/features/invoicing.md)
+# y tokens/ids ficticios de los fixtures de onboarding y recuperacion.
+5488c6b50696ebd3565cc5e67fa1e927ba9e63ed:test/features/recovery/data/recovery_rejections_test.dart:generic-api-key:27
+96e008b5872538f0f98a787ac8db9b0f32e5f722:test/features/invoicing/domain/note_qr_test.dart:generic-api-key:13
+e3a0b8e4adf1edc84c632341c5cf40f09f8cebca:test/features/invoicing/domain/note_qr_test.dart:generic-api-key:57
+96e008b5872538f0f98a787ac8db9b0f32e5f722:test/features/invoicing/presentation/note_qr_notifier_test.dart:generic-api-key:34
+96e008b5872538f0f98a787ac8db9b0f32e5f722:test/features/invoicing/presentation/note_qr_screen_test.dart:generic-api-key:33
+e56e99fc429f883d475d5cd052681da8b5c6228f:test/features/onboarding/data/legal_onboarding_repository_impl_test.dart:generic-api-key:181
+e56e99fc429f883d475d5cd052681da8b5c6228f:test/features/onboarding/data/legal_onboarding_repository_impl_test.dart:generic-api-key:326
+e56e99fc429f883d475d5cd052681da8b5c6228f:test/features/onboarding/data/legal_onboarding_repository_impl_test.dart:generic-api-key:33
+e56e99fc429f883d475d5cd052681da8b5c6228f:test/features/onboarding/data/legal_onboarding_repository_impl_test.dart:generic-api-key:43
+e56e99fc429f883d475d5cd052681da8b5c6228f:test/features/onboarding/data/legal_onboarding_repository_impl_test.dart:generic-api-key:60
+f0b3fd6c2b459eb61f58505566805ebe9cb1b169:test/features/recovery/data/identity_recovery_repository_test.dart:generic-api-key:78

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Sin este entitlement, cualquier acceso al Keychain falla con
+	     errSecMissingEntitlement (-34018). flutter_secure_storage lo necesita:
+	     sin el, la app arranca y muere leyendo el token de sesion.
+
+	     El grupo se arma con las variables del build, asi cada flavor usa el
+	     suyo (com.dlink.seniat, .dev, .staging) y las tres builds no comparten
+	     items de Keychain entre si. Lo aplica tool/ios_flavors.rb, que setea
+	     CODE_SIGN_ENTITLEMENTS en todas las build configurations. -->
+	<!-- Push notifications (APNs). Sin esto iOS nunca entrega un token y FCM no
+	     tiene a donde mandar nada, sin error visible.
+
+	     "development" vale para los builds de Xcode y flutter run. Al exportar
+	     para TestFlight o App Store, Xcode lo reemplaza por "production" con el
+	     perfil de distribucion: no hace falta un archivo por ambiente.
+
+	     Exige que el App ID tenga la capacidad Push Notifications en el portal
+	     de Apple; si no, la firma falla al compilar para un dispositivo. -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	</array>
+</dict>
+</plist>

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ic_launcher_background: fondo del icono adaptativo. Blanco, el mismo del
+  icono heredado y del de iOS del paquete del disenador (2026-12-04).
+
+  notification_accent: color de acento de las notificaciones push (el circulo
+  del icono chico y el nombre de la app en la notificacion). Es el azul de la
+  marca medido sobre el logo impreso; no puede ser el fondo del icono, que
+  ahora es blanco y desapareceria sobre el fondo claro de la notificacion.
+-->
+<resources>
+    <color name="ic_launcher_background">#FFFFFF</color>
+    <color name="notification_accent">#20234F</color>
+</resources>

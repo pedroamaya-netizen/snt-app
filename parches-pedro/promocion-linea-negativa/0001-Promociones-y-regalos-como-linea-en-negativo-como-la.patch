@@ -1,0 +1,1702 @@
+From 9729fdb24cf074abe1afe7687fd042bd5fc01b8e Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 23:49:48 -0400
+Subject: [PATCH 1/2] Promociones y regalos como linea en negativo (como la
+ web): el bien va como item normal con su IVA y la promocion rebaja el total
+ sin tocar base ni IVA
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../data/dtos/fiscal_document_dto.dart        |  20 +-
+ lib/features/invoicing/data/invoice_pdf.dart  |  26 ++-
+ .../invoicing/domain/contingency_logic.dart   |  11 +-
+ .../domain/document_detail_logic.dart         |   3 +-
+ .../domain/document_totals_logic.dart         |  65 +++---
+ .../domain/entities/contingency.dart          |  53 +++--
+ .../domain/entities/fiscal_document.dart      |  29 ++-
+ .../domain/entities/invoice_draft.dart        |  29 ++-
+ .../invoicing/domain/invoice_draft_logic.dart |  12 +-
+ .../presentation/screens/document_wizard.dart |  15 +-
+ .../presentation/widgets/charge_sheet.dart    |  12 +-
+ .../widgets/document_summary_card.dart        |  84 ++++----
+ .../widgets/promotions_editor.dart            |  80 ++++---
+ .../data/fiscal_document_dto_test.dart        |  42 ++++
+ .../invoicing/data/invoice_pdf_test.dart      |  55 +++++
+ .../domain/document_totals_logic_test.dart    | 197 +++++++++++-------
+ .../domain/invoice_draft_logic_test.dart      |  97 +++++----
+ .../invoicing/domain/note_qr_test.dart        |   1 -
+ .../presentation/document_wizard_test.dart    |  78 ++++---
+ 19 files changed, 608 insertions(+), 301 deletions(-)
+
+diff --git a/lib/features/invoicing/data/dtos/fiscal_document_dto.dart b/lib/features/invoicing/data/dtos/fiscal_document_dto.dart
+index 289073a..8c9c555 100644
+--- a/lib/features/invoicing/data/dtos/fiscal_document_dto.dart
++++ b/lib/features/invoicing/data/dtos/fiscal_document_dto.dart
+@@ -1,3 +1,4 @@
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_note.dart';
+@@ -185,6 +186,13 @@ class FiscalDocumentDto {
+         for (final item in j['items']! as List<dynamic>)
+           _line(item as Map<String, dynamic>),
+       ],
++      promotions: [
++        // Promociones y regalos como lineas en negativo (18/12): los
++        // documentos anteriores no las traen.
++        if (j['promociones'] case final List<dynamic> list)
++          for (final p in list)
++            if (p is Map<String, dynamic>) _promotion(p),
++      ],
+       pricesIncludeVat: j['preciosIncluyenIva'] == true,
+       paymentForm: _stringOrNull(j['formaPago']),
+       paymentMethod: _stringOrNull(j['medioPago']),
+@@ -206,7 +214,9 @@ class FiscalDocumentDto {
+         reducedVat: _cents(totals['ivaReducida']),
+         totalVat: _cents(totals['ivaTotal']),
+         subtotal: _cents(totals['subtotal']),
+-        total: _cents(totals['total']),
++        // Con promociones (18/12) el total neto es `totalNeto`; sin ellas
++        // (y en los documentos anteriores) es `total`.
++        total: _centsOrNull(totals['totalNeto']) ?? _cents(totals['total']),
+         igtf: _cents(totals['igtf']),
+         totalToPay: _cents(totals['totalPagar']),
+         // Los documentos anteriores a la alicuota A (24-nov) no los traen.
+@@ -214,6 +224,7 @@ class FiscalDocumentDto {
+         additionalVat: _centsOrNull(totals['ivaAdicional']) ?? 0,
+         // Promociones y regalos (10/12): los anteriores no lo traen.
+         discount: _centsOrNull(totals['descuento']) ?? 0,
++        promotions: _centsOrNull(totals['promociones']) ?? 0,
+       ),
+       reference: referencia is Map<String, dynamic>
+           ? _reference(referencia)
+@@ -277,6 +288,13 @@ class FiscalDocumentDto {
+     );
+   }
+ 
++  static DocumentPromotion _promotion(Map<String, dynamic> p) =>
++      DocumentPromotion(
++        description: _stringOrNull(p['descripcion']) ?? '',
++        amountCents: _cents(p['monto']),
++        giftLine: (p['lineaRegalo'] as num?)?.toInt() ?? 0,
++      );
++
+   static FiscalDocumentLine _line(Map<String, dynamic> item) =>
+       FiscalDocumentLine(
+         line: (item['linea']! as num).toInt(),
+diff --git a/lib/features/invoicing/data/invoice_pdf.dart b/lib/features/invoicing/data/invoice_pdf.dart
+index 99d7581..645a03e 100644
+--- a/lib/features/invoicing/data/invoice_pdf.dart
++++ b/lib/features/invoicing/data/invoice_pdf.dart
+@@ -429,6 +429,23 @@ class _InvoicePdf {
+               _cell('${formatCentsDigits(l.netCents)} Bs.', align: right),
+             ],
+           ),
++        // Las promociones y regalos (18/12): lineas en negativo al final.
++        for (final p in d.promotions)
++          pw.TableRow(
++            verticalAlignment: pw.TableCellVerticalAlignment.top,
++            children: [
++              _cell(''),
++              _cell(
++                p.description.trim().isEmpty
++                    ? 'Promoción / Regalo'
++                    : p.description.trim(),
++              ),
++              _cell(''),
++              _cell(''),
++              _cell(''),
++              _cell('-${formatCentsDigits(p.amountCents)} Bs.', align: right),
++            ],
++          ),
+       ],
+     );
+   }
+@@ -637,9 +654,11 @@ String invoicePdfDiscountText(FiscalDocumentLine l) {
+ 
+ /// Las filas de totales del pie del PDF: `(rotulo, centimos, destacada)`.
+ ///
+-/// «Descuento» es la suma de las promociones y regalos (10/12); el
+-/// subtotal, las bases y el IVA ya vienen rebajados. La base y el IVA de la
+-/// alicuota adicional (`A`) solo salen si el documento la usa: la base como
++/// «Descuento» es la suma de los descuentos por linea del contrato anterior
++/// (10/12): el subtotal, las bases y el IVA ya vienen rebajados.
++/// «Promociones y regalos» (18/12) son las lineas en negativo: no tocan la
++/// base ni el IVA, y solo salen si el documento las lleva. La base y el IVA de
++/// la alicuota adicional (`A`) solo salen si el documento la usa: la base como
+ /// «16,00 % + 15,00 %» y el IVA partido en «IVA 16,00 % (base adicional)» e
+ /// «IVA 15,00 % adicional» ([additionalVatSplit]).
+ List<(String, int, bool)> invoicePdfTotalRows(FiscalDocumentTotals t) {
+@@ -661,6 +680,7 @@ List<(String, int, bool)> invoicePdfTotalRows(FiscalDocumentTotals t) {
+       ('IVA 16,00 % (base adicional)', additionalGeneral, false),
+       ('IVA 15,00 % adicional', additionalExtra, false),
+     ],
++    if (t.promotions != 0) ('Promociones y regalos', -t.promotions, false),
+     ('IGTF (3 %)', t.igtf, false),
+     ('Total', t.totalToPay, true),
+   ];
+diff --git a/lib/features/invoicing/domain/contingency_logic.dart b/lib/features/invoicing/domain/contingency_logic.dart
+index 4b43015..4d0cc2d 100644
+--- a/lib/features/invoicing/domain/contingency_logic.dart
++++ b/lib/features/invoicing/domain/contingency_logic.dart
+@@ -77,10 +77,13 @@ class ContingencyTotals {
+ }
+ 
+ /// Calcula los totales como el facturador: el IVA se redondea por alicuota,
+-/// sobre la base de cada una, ya rebajada la promocion de cada linea
+-/// ([computeDraftTotals]).
+-ContingencyTotals computeTotals(List<ContingencyItem> items) {
+-  final totals = computeDraftTotals(items);
++/// sobre la base de cada una. El total ya viene sin las [promotions] (lineas
++/// en negativo que no rebajan la base ni el IVA, [computeDraftTotals]).
++ContingencyTotals computeTotals(
++  List<ContingencyItem> items, {
++  List<DocumentPromotion> promotions = const [],
++}) {
++  final totals = computeDraftTotals(items, promotions: promotions);
+   return ContingencyTotals(
+     baseCents: totals.subtotal,
+     vatCents: totals.totalVat,
+diff --git a/lib/features/invoicing/domain/document_detail_logic.dart b/lib/features/invoicing/domain/document_detail_logic.dart
+index 9f58b74..3d4e479 100644
+--- a/lib/features/invoicing/domain/document_detail_logic.dart
++++ b/lib/features/invoicing/domain/document_detail_logic.dart
+@@ -150,7 +150,7 @@ String? vatSummaryLine(FiscalDocument d) {
+ 
+ /// Las filas de bases e impuestos del documento: solo las que no son cero,
+ /// con el monto en centimos. Exento y descuento primero, luego cada base con
+-/// su IVA y el IGTF al final. El IVA de la alicuota adicional va partido en
++/// su IVA, las promociones y regalos (en negativo, 18/12) y el IGTF al final. El IVA de la alicuota adicional va partido en
+ /// su parte general y su parte adicional ([vatRowsOf]).
+ List<(String, int)> taxRows(FiscalDocumentTotals t) => [
+   if (t.exempt > 0) ('Exento', t.exempt),
+@@ -163,6 +163,7 @@ List<(String, int)> taxRows(FiscalDocumentTotals t) => [
+     (baseRowLabel(VatRate.additional), t.additionalBase),
+   if (t.additionalVat > 0)
+     ...vatRowsOf(VatRate.additional, t.additionalBase, t.additionalVat),
++  if (t.promotions > 0) ('Promociones y regalos', -t.promotions),
+   if (t.igtf > 0) ('IGTF 3 %', t.igtf),
+ ];
+ 
+diff --git a/lib/features/invoicing/domain/document_totals_logic.dart b/lib/features/invoicing/domain/document_totals_logic.dart
+index 18ddbcd..4ca6243 100644
+--- a/lib/features/invoicing/domain/document_totals_logic.dart
++++ b/lib/features/invoicing/domain/document_totals_logic.dart
+@@ -1,11 +1,13 @@
+ /// Totales de una factura o proforma por alicuota, con las promociones y
+-/// regalos (10/12): la replica en la app de `CalculadoraTotales` del core,
+-/// para que el resumen y la vista previa den los mismos numeros que el
+-/// documento emitido.
++/// regalos (18/12, como la web): la replica en la app de
++/// `CalculadoraTotales` del core, para que el resumen y la vista previa den
++/// los mismos numeros que el documento emitido.
+ ///
+-/// Reglas del core:
+-/// - el descuento rebaja la linea **antes** de sacar la base (art. 25 de la
+-///   Ley del IVA), asi que el IVA se calcula sobre la base rebajada;
++/// Reglas:
++/// - una promocion o regalo es una **linea en negativo**: el bien regalado
++///   va como un item normal con su IVA, y la promocion rebaja el total sin
++///   tocar la base ni el IVA; el monto de la promocion incluye el IVA y no
++///   pasa del precio del bien con su IVA ([promotionCapCents]);
+ /// - la base se acumula por alicuota y se redondea una sola vez, a dos
+ ///   decimales y mitad hacia arriba; el IVA tambien se redondea por
+ ///   alicuota;
+@@ -16,7 +18,7 @@ library;
+ 
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ 
+-/// Largo maximo del texto de un descuento que acepta el core.
++/// Largo maximo del texto de una promocion que acepta el core.
+ const maxDiscountDescriptionLength = 250;
+ 
+ /// Los `codigo` con que el core rechaza un descuento (422).
+@@ -43,17 +45,18 @@ class DraftTotals {
+   const DraftTotals({
+     required this.base,
+     required this.vat,
+-    required this.discount,
++    required this.promotions,
+   });
+ 
+-  /// La base de cada alicuota, ya rebajada. La de exento es el monto exento.
++  /// La base de cada alicuota. La de exento es el monto exento.
+   final Map<VatRate, int> base;
+ 
+   /// El IVA de cada alicuota; el de exento es cero.
+   final Map<VatRate, int> vat;
+ 
+-  /// La suma de las promociones y regalos de las lineas.
+-  final int discount;
++  /// Lo que rebajan las promociones y regalos (nunca mas que el total con
++  /// IVA).
++  final int promotions;
+ 
+   /// La base de [rate].
+   int baseOf(VatRate rate) => base[rate] ?? 0;
+@@ -67,8 +70,11 @@ class DraftTotals {
+   /// Suma del IVA de todas las alicuotas.
+   int get totalVat => vat.values.fold(0, (a, b) => a + b);
+ 
+-  /// Total con IVA, sin IGTF.
+-  int get total => subtotal + totalVat;
++  /// Subtotal mas IVA, sin rebajar las promociones.
++  int get gross => subtotal + totalVat;
++
++  /// Lo que se paga sin IGTF: el total con IVA ya sin las promociones.
++  int get total => gross - promotions;
+ }
+ 
+ /// Divide [numerator] entre [denominator] (los dos positivos o cero) con
+@@ -79,13 +85,12 @@ int _halfUp(int numerator, int denominator) =>
+ /// Los totales de [items] como los calcula el core.
+ DraftTotals computeDraftTotals(
+   List<ContingencyItem> items, {
++  List<DocumentPromotion> promotions = const [],
+   bool pricesIncludeVat = false,
+ }) {
+   final gross = <VatRate, int>{for (final r in VatRate.values) r: 0};
+-  var discount = 0;
+   for (final item in items) {
+-    discount += item.discountCents;
+-    gross[item.vat] = gross[item.vat]! + item.netCents;
++    gross[item.vat] = gross[item.vat]! + item.amountCents;
+   }
+   final base = <VatRate, int>{};
+   final vat = <VatRate, int>{};
+@@ -101,9 +106,21 @@ DraftTotals computeDraftTotals(
+       vat[rate] = _halfUp(amount * rate.percent, 100);
+     }
+   }
+-  return DraftTotals(base: base, vat: vat, discount: discount);
++  final totals = DraftTotals(base: base, vat: vat, promotions: 0);
++  final asked = promotions.fold(0, (a, p) => a + p.amountCents);
++  return DraftTotals(
++    base: base,
++    vat: vat,
++    promotions: asked < totals.gross ? asked : totals.gross,
++  );
+ }
+ 
++/// Lo mas que puede rebajar una promocion sobre [item]: su monto mas su IVA
++/// (`16 %`, `8 %` o `31 %`; el exento no tiene), con el IVA redondeado half-up
++/// como el de la linea.
++int promotionCapCents(ContingencyItem item) =>
++    item.amountCents + _halfUp(item.amountCents * item.vat.percent, 100);
++
+ /// El IVA de la alicuota adicional partido en sus dos componentes, como lo
+ /// muestra el prototipo: la parte general (16 % de [base], redondeada) y la
+ /// adicional, que es lo que falta para llegar a [vat]. Asi las dos partes
+@@ -134,14 +151,14 @@ List<(String, int)> vatRowsOf(VatRate rate, int base, int vat) {
+ }
+ 
+ /// Lo que dice el campo del monto de una promocion, o `null` si sirve. El
+-/// monto tiene que ser mayor que cero y no pasar del monto de la linea
+-/// ([lineCents], cantidad por precio): un regalo completo es la linea
+-/// entera (`DESCUENTO_EXCEDE_ITEM` del core).
+-String? discountAmountProblem(int cents, int lineCents) {
+-  if (lineCents <= 0) return 'Primero escribe el precio del producto.';
++/// monto (con IVA) tiene que ser mayor que cero y no pasar del precio del
++/// bien con su IVA ([capCents], [promotionCapCents]): un regalo completo es
++/// ese tope.
++String? discountAmountProblem(int cents, int capCents) {
++  if (capCents <= 0) return 'Primero escribe el precio del producto.';
+   if (cents <= 0) return 'Escribe el monto de la promoción.';
+-  if (cents > lineCents) {
+-    return 'No puede pasar del monto del producto.';
++  if (cents > capCents) {
++    return 'No puede pasar del precio del producto con su IVA.';
+   }
+   return null;
+ }
+diff --git a/lib/features/invoicing/domain/entities/contingency.dart b/lib/features/invoicing/domain/entities/contingency.dart
+index 0422b1e..a791d2f 100644
+--- a/lib/features/invoicing/domain/entities/contingency.dart
++++ b/lib/features/invoicing/domain/entities/contingency.dart
+@@ -8,6 +8,10 @@
+ /// (`nombre`, `tamano` y `sha256`). El servidor no la recibe ni la guarda.
+ library;
+ 
++// Los campos son todos final. No se usa @immutable porque domain es Dart
++// puro y package:meta no es dependencia directa del proyecto.
++// ignore_for_file: avoid_equals_and_hash_code_on_mutable_classes
++
+ /// Alicuota del IVA de un item: la del papel de la contingencia y la de la
+ /// factura, la proforma y las notas.
+ ///
+@@ -312,8 +316,6 @@ class ContingencyItem {
+     required this.quantity,
+     required this.priceCents,
+     required this.vat,
+-    this.discountCents = 0,
+-    this.discountDescription,
+   });
+ 
+   /// Concepto o descripcion.
+@@ -328,24 +330,43 @@ class ContingencyItem {
+   /// Alicuota.
+   final VatRate vat;
+ 
+-  /// Promocion o regalo de la linea (10/12, art. 25 de la Ley del IVA), en
+-  /// centimos y en la convencion del precio: rebaja la base imponible, y el
+-  /// IVA se calcula sobre la base rebajada. Cero sin descuento. Solo la
+-  /// factura y la proforma lo llevan; las notas no (`DESCUENTO_NO_APLICA`).
+-  final int discountCents;
++  /// El monto de la linea: cantidad por precio.
++  int get amountCents => quantity * priceCents;
++}
+ 
+-  /// El texto con que sale el descuento en la factura; obligatorio con
+-  /// descuento, `null` sin el.
+-  final String? discountDescription;
++/// Una promocion o regalo de la factura o la proforma (18/12), como en la
++/// web: una **linea en negativo** que rebaja lo que se paga. El bien
++/// regalado va como un item normal, con su IVA; la promocion no rebaja la
++/// base imponible ni el IVA, solo el total. Su monto incluye el IVA y no
++/// pasa del precio del bien con su IVA. Solo la factura y la proforma las
++/// llevan; las notas no.
++class DocumentPromotion {
++  /// Crea la promocion.
++  const DocumentPromotion({
++    required this.description,
++    required this.amountCents,
++    required this.giftLine,
++  });
+ 
+-  /// El monto de la linea sin rebajar: cantidad por precio.
+-  int get amountCents => quantity * priceCents;
++  /// El texto con que sale en la factura: «Promoción / Regalo: Taza».
++  final String description;
++
++  /// Lo que rebaja, en centimos y con IVA.
++  final int amountCents;
++
++  /// El numero de la linea (desde 1) del bien regalado.
++  final int giftLine;
+ 
+-  /// El monto de la linea ya rebajado el descuento.
+-  int get netCents => amountCents - discountCents;
++  @override
++  bool operator ==(Object other) =>
++      identical(this, other) ||
++      other is DocumentPromotion &&
++          other.description == description &&
++          other.amountCents == amountCents &&
++          other.giftLine == giftLine;
+ 
+-  /// Si la linea lleva una promocion o regalo.
+-  bool get hasDiscount => discountCents > 0;
++  @override
++  int get hashCode => Object.hash(description, amountCents, giftLine);
+ }
+ 
+ /// La factura de papel ya revisada, lista para firmar y registrar.
+diff --git a/lib/features/invoicing/domain/entities/fiscal_document.dart b/lib/features/invoicing/domain/entities/fiscal_document.dart
+index f63440f..0b2b60c 100644
+--- a/lib/features/invoicing/domain/entities/fiscal_document.dart
++++ b/lib/features/invoicing/domain/entities/fiscal_document.dart
+@@ -5,6 +5,7 @@
+ /// en un documento fiscal no se tolera. Para mostrarlos, [formatCents].
+ library;
+ 
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_note.dart';
+ 
+@@ -252,6 +253,7 @@ class FiscalDocumentTotals {
+     this.additionalBase = 0,
+     this.additionalVat = 0,
+     this.discount = 0,
++    this.promotions = 0,
+   });
+ 
+   /// Base imponible a la alicuota general.
+@@ -275,7 +277,7 @@ class FiscalDocumentTotals {
+   /// Subtotal antes del IVA.
+   final int subtotal;
+ 
+-  /// Total con IVA.
++  /// Total con IVA, ya sin las promociones y regalos ([promotions]).
+   final int total;
+ 
+   /// Impuesto a las grandes transacciones financieras.
+@@ -291,11 +293,16 @@ class FiscalDocumentTotals {
+   /// IVA de la alicuota adicional: el 16 % general mas el 15 % adicional.
+   final int additionalVat;
+ 
+-  /// Suma de las promociones y regalos de las lineas (10/12). Las bases, el
+-  /// subtotal, el IVA y el total ya vienen rebajados. Cero sin descuentos y
+-  /// en los documentos anteriores.
++  /// Suma de los descuentos por linea (10/12, el contrato anterior): las
++  /// bases, el subtotal, el IVA y el total ya vienen rebajados. Cero sin
++  /// descuentos y en los documentos de ahora, que usan [promotions].
+   final int discount;
+ 
++  /// Suma de las promociones y regalos como lineas en negativo (18/12): el
++  /// subtotal y el IVA no se rebajan y [total] ya viene sin ellas, o sea
++  /// subtotal mas IVA menos esto. Cero sin promociones.
++  final int promotions;
++
+   @override
+   bool operator ==(Object other) =>
+       identical(this, other) ||
+@@ -312,7 +319,8 @@ class FiscalDocumentTotals {
+           other.totalToPay == totalToPay &&
+           other.additionalBase == additionalBase &&
+           other.additionalVat == additionalVat &&
+-          other.discount == discount;
++          other.discount == discount &&
++          other.promotions == promotions;
+ 
+   @override
+   int get hashCode => Object.hash(
+@@ -329,6 +337,7 @@ class FiscalDocumentTotals {
+     additionalBase,
+     additionalVat,
+     discount,
++    promotions,
+   );
+ }
+ 
+@@ -532,6 +541,7 @@ class FiscalDocument {
+     this.controlRangeTo,
+     this.controlAssignedAt,
+     this.legends = const [],
++    this.promotions = const [],
+     this.dispatchGuide,
+   });
+ 
+@@ -668,6 +678,10 @@ class FiscalDocument {
+   /// que el core los manda y para imprimirlos tal cual. Vacia en proformas.
+   final List<String> legends;
+ 
++  /// Las promociones y regalos como lineas en negativo (`promociones`,
++  /// 18/12); vacia sin ellas y en los documentos anteriores.
++  final List<DocumentPromotion> promotions;
++
+   /// El despacho (orden o guia) que cita la proforma o la factura
+   /// (`guiaReferida`, con su `tipo` desde el flujo unico); `null` si no
+   /// cita ninguno.
+@@ -681,6 +695,10 @@ class FiscalDocument {
+     for (var i = 0; i < lines.length; i++) {
+       if (other.lines[i] != lines[i]) return false;
+     }
++    if (other.promotions.length != promotions.length) return false;
++    for (var i = 0; i < promotions.length; i++) {
++      if (other.promotions[i] != promotions[i]) return false;
++    }
+     if (other.legends.length != legends.length) return false;
+     for (var i = 0; i < legends.length; i++) {
+       if (other.legends[i] != legends[i]) return false;
+@@ -770,6 +788,7 @@ class FiscalDocument {
+     controlRangeTo,
+     controlAssignedAt,
+     Object.hashAll(legends),
++    Object.hashAll(promotions),
+     dispatchGuide,
+   ]);
+ }
+diff --git a/lib/features/invoicing/domain/entities/invoice_draft.dart b/lib/features/invoicing/domain/entities/invoice_draft.dart
+index 3ad5895..c6c0146 100644
+--- a/lib/features/invoicing/domain/entities/invoice_draft.dart
++++ b/lib/features/invoicing/domain/entities/invoice_draft.dart
+@@ -141,8 +141,14 @@ class ProformaRequest {
+     this.foreignPaidCents,
+     this.reference,
+     this.dispatchGuide,
++    this.promotions = const [],
+   });
+ 
++  /// Las promociones y regalos (18/12): lineas en negativo que viajan en
++  /// `promociones`, cada una con su monto (con IVA) y la linea del bien
++  /// regalado. Vacia sin ellas.
++  final List<DocumentPromotion> promotions;
++
+   /// Quien emite; solo viajan su nombre, domicilio, correo y telefono.
+   final FiscalParty issuer;
+ 
+@@ -209,9 +215,10 @@ class ProformaRequest {
+   /// limites del core: nombre 150, domicilio 250, correo 100, telefono 30 y
+   /// descripcion del item 250.
+   ///
+-  /// La promocion o regalo de un item (10/12) viaja en el mismo item, como
+-  /// `descuento` (sin IVA, igual que el precio) y `descuentoDescripcion`;
+-  /// sin descuento no viaja ninguno de los dos.
++  /// Las promociones y regalos (18/12) viajan aparte de los items, en
++  /// `promociones`: `descripcion`, `monto` (con IVA) y `lineaRegalo` (la linea
++  /// del bien, desde 1). Sin ellas no viaja la lista. El bien regalado va como
++  /// un item normal.
+   ///
+   /// Del cliente viajan RIF, nombre, si es especial y, solo si es persona
+   /// juridica, su domicilio fiscal (obligatorio desde el 08/12; sin el, el
+@@ -241,15 +248,17 @@ class ProformaRequest {
+           'cantidad': item.quantity,
+           'precio': item.priceCents / 100,
+           'alicuota': item.vat.code,
+-          if (item.hasDiscount) ...{
+-            'descuento': item.discountCents / 100,
+-            'descuentoDescripcion': limitText(
+-              (item.discountDescription ?? '').trim(),
+-              250,
+-            ),
+-          },
+         },
+     ],
++    if (promotions.isNotEmpty)
++      'promociones': [
++        for (final promotion in promotions)
++          {
++            'descripcion': limitText(promotion.description.trim(), 250),
++            'monto': promotion.amountCents / 100,
++            'lineaRegalo': promotion.giftLine,
++          },
++      ],
+     'preciosIncluyenIva': false,
+     'formaPago': form.code,
+     'medioPago': ?method,
+diff --git a/lib/features/invoicing/domain/invoice_draft_logic.dart b/lib/features/invoicing/domain/invoice_draft_logic.dart
+index bf22b14..78d5bf8 100644
+--- a/lib/features/invoicing/domain/invoice_draft_logic.dart
++++ b/lib/features/invoicing/domain/invoice_draft_logic.dart
+@@ -202,7 +202,10 @@ FiscalDocument draftDocument(
+   required bool proforma,
+   required DateTime now,
+ }) {
+-  final totals = computeDraftTotals(request.items);
++  final totals = computeDraftTotals(
++    request.items,
++    promotions: request.promotions,
++  );
+   final igtf = requestIgtfCents(request, totals.total);
+   final foreign = request.form != PaymentForm.bolivares;
+   return FiscalDocument(
+@@ -227,12 +230,9 @@ FiscalDocument draftDocument(
+           rateCode: item.vat.code,
+           rateLabel: lineRateText(item.vat.code),
+           amountCents: item.amountCents,
+-          discountCents: item.hasDiscount ? item.discountCents : null,
+-          discountDescription: item.hasDiscount
+-              ? item.discountDescription?.trim()
+-              : null,
+         ),
+     ],
++    promotions: request.promotions,
+     pricesIncludeVat: false,
+     paymentForm: request.form.code,
+     paymentMethod: request.method,
+@@ -266,7 +266,7 @@ FiscalDocument draftDocument(
+       total: totals.total,
+       igtf: igtf,
+       totalToPay: totals.total + igtf,
+-      discount: totals.discount,
++      promotions: totals.promotions,
+     ),
+   );
+ }
+diff --git a/lib/features/invoicing/presentation/screens/document_wizard.dart b/lib/features/invoicing/presentation/screens/document_wizard.dart
+index 2f4f730..7ba1e72 100644
+--- a/lib/features/invoicing/presentation/screens/document_wizard.dart
++++ b/lib/features/invoicing/presentation/screens/document_wizard.dart
+@@ -269,8 +269,12 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+   @override
+   int nextItemId() => _nextId++;
+ 
+-  /// Los items con la promocion de cada uno, si tiene.
+-  List<ContingencyItem> get _items => itemsWithPromotions(_drafts, _promotions);
++  /// Los items; el bien regalado va como uno normal.
++  List<ContingencyItem> get _items => itemsOf(_drafts);
++
++  /// Las promociones y regalos como lineas en negativo.
++  List<DocumentPromotion> get _promotionLines =>
++      promotionsOf(_drafts, _promotions);
+ 
+   DocumentDraftNotifier get _notifier =>
+       ref.read(documentDraftProvider(_proforma).notifier);
+@@ -344,6 +348,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+       receiver: receiverWithAddress(_receiver!, _receiverAddress.text),
+       place: _place.text.trim().isEmpty ? defaultPlace : _place.text.trim(),
+       items: _items,
++      promotions: _promotionLines,
+       form: pay.form,
+       condition: pay.condition,
+       creditDays: pay.condition == PaymentCondition.credit
+@@ -607,6 +612,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+     final invoice = await ChargeSheet.show(
+       this.context,
+       items: _items,
++      promotions: _promotionLines,
+       receiverName: _receiver!.name,
+       rate: context.exchangeRate,
+       reference: _reference(context).rate,
+@@ -691,7 +697,8 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+     });
+   }
+ 
+-  ContingencyTotals get _totals => computeTotals(_items);
++  ContingencyTotals get _totals =>
++      computeTotals(_items, promotions: _promotionLines);
+ 
+   // ─── armado ──────────────────────────────────────────────────────────────
+ 
+@@ -1180,6 +1187,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+       DocumentSummaryCard(
+         key: const Key('draft_items_summary'),
+         items: _items,
++        promotions: _promotionLines,
+         form: PaymentForm.bolivares,
+         bcvRate: context.exchangeRate?.rate,
+         reference: _reference(context).rate,
+@@ -1243,6 +1251,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+       if (_proforma) _guideField(),
+       DocumentSummaryCard(
+         items: _items,
++        promotions: _promotionLines,
+         form: _form,
+         bcvRate: rate?.rate,
+         foreignPaidCents: paid,
+diff --git a/lib/features/invoicing/presentation/widgets/charge_sheet.dart b/lib/features/invoicing/presentation/widgets/charge_sheet.dart
+index c556fc9..c84db17 100644
+--- a/lib/features/invoicing/presentation/widgets/charge_sheet.dart
++++ b/lib/features/invoicing/presentation/widgets/charge_sheet.dart
+@@ -35,11 +35,15 @@ class ChargeSheet extends StatefulWidget {
+       condition: PaymentCondition.cash,
+     ),
+     this.requiresKey = true,
++    this.promotions = const [],
+   });
+ 
+   /// Los items de la factura.
+   final List<ContingencyItem> items;
+ 
++  /// Las promociones y regalos: lineas en negativo que rebajan el total.
++  final List<DocumentPromotion> promotions;
++
+   /// A quien se le factura, para el resumen.
+   final String receiverName;
+ 
+@@ -72,6 +76,7 @@ class ChargeSheet extends StatefulWidget {
+     required Future<String?> Function() onBiometrics,
+     required Future<SignResult> Function(PaymentChoice choice, String key)
+     onSign,
++    List<DocumentPromotion> promotions = const [],
+     ExchangeRate? rate,
+     ExchangeRate? reference,
+     PaymentChoice initial = const PaymentChoice(
+@@ -84,6 +89,7 @@ class ChargeSheet extends StatefulWidget {
+     title: 'Cobrar y firmar',
+     child: ChargeSheet(
+       items: items,
++      promotions: promotions,
+       receiverName: receiverName,
+       rate: rate,
+       reference: reference,
+@@ -126,7 +132,10 @@ class _ChargeSheetState extends State<ChargeSheet> {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final totals = computeTotals(widget.items);
++    final totals = computeTotals(
++      widget.items,
++      promotions: widget.promotions,
++    );
+     final rate = widget.rate;
+     final choice = _choice;
+     final paid = choice.foreignPaidCents;
+@@ -164,6 +173,7 @@ class _ChargeSheetState extends State<ChargeSheet> {
+         ),
+         DocumentSummaryCard(
+           items: widget.items,
++          promotions: widget.promotions,
+           form: _form,
+           bcvRate: rate?.rate,
+           foreignPaidCents: paid,
+diff --git a/lib/features/invoicing/presentation/widgets/document_summary_card.dart b/lib/features/invoicing/presentation/widgets/document_summary_card.dart
+index 071ca66..35afb50 100644
+--- a/lib/features/invoicing/presentation/widgets/document_summary_card.dart
++++ b/lib/features/invoicing/presentation/widgets/document_summary_card.dart
+@@ -15,10 +15,11 @@ import 'package:seniat/features/invoicing/presentation/widgets/bolivares_amount.
+ 
+ /// El desglose del talonario: el `ResumenTotales` del prototipo.
+ ///
+-/// Una tarjeta titulada «Resumen» con cada item (y su promocion o regalo
+-/// debajo), el exento, el descuento, la base y el IVA de cada alicuota (la
+-/// adicional como «16 % + 15 %», con el IVA partido en sus dos partes), el
+-/// IGTF (si se paga en divisas) y, en una banda destacada, el total a pagar.
++/// Una tarjeta titulada «Resumen» con cada item, las promociones y regalos
++/// como lineas en negativo (18/12), el exento, la base y el IVA de cada
++/// alicuota (la adicional como «16 % + 15 %», con el IVA partido en sus dos
++/// partes), lo que rebajan las promociones, el IGTF (si se paga en divisas)
++/// y, en una banda destacada, el total a pagar.
+ /// Los montos salen de [computeDraftTotals], el mismo calculo del core.
+ /// Sirve de pie de la lista de items y de la revision.
+ ///
+@@ -34,12 +35,17 @@ class DocumentSummaryCard extends StatelessWidget {
+     this.foreignPaidCents,
+     this.reference,
+     this.referenceControl,
++    this.promotions = const [],
+     super.key,
+   });
+ 
+   /// Los items del documento.
+   final List<ContingencyItem> items;
+ 
++  /// Las promociones y regalos, como lineas en negativo: rebajan el total,
++  /// no la base ni el IVA.
++  final List<DocumentPromotion> promotions;
++
+   /// Moneda en que se paga: con divisas se suma el IGTF.
+   final PaymentForm form;
+ 
+@@ -65,8 +71,8 @@ class DocumentSummaryCard extends StatelessWidget {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final draft = computeDraftTotals(items);
+-    final totals = computeTotals(items);
++    final draft = computeDraftTotals(items, promotions: promotions);
++    final totals = computeTotals(items, promotions: promotions);
+     final paid = foreignPaidCents;
+     final rate = bcvRate;
+     final igtf = igtfCents(
+@@ -84,7 +90,6 @@ class DocumentSummaryCard extends StatelessWidget {
+     final exempt = draft.baseOf(VatRate.exempt);
+     final rows = <(String, String)>[
+       if (exempt > 0) (baseRowLabel(VatRate.exempt), formatCents(exempt)),
+-      if (draft.discount > 0) ('Descuento', formatCents(-draft.discount)),
+       if (taxed.isEmpty) ...[
+         ('Base imponible', formatCents(0)),
+         ('IVA', formatCents(0)),
+@@ -103,6 +108,8 @@ class DocumentSummaryCard extends StatelessWidget {
+           draft.vatOf(rate),
+         ))
+           (label, formatCents(cents)),
++      if (draft.promotions > 0)
++        ('Promociones y regalos', formatCents(-draft.promotions)),
+       if (foreign)
+         (
+           form == PaymentForm.mixed
+@@ -140,7 +147,7 @@ class DocumentSummaryCard extends StatelessWidget {
+                 totals: totals,
+                 igtf: igtf,
+                 hasExempt: exempt > 0,
+-                hasDiscount: draft.discount > 0,
++                hasDiscount: draft.promotions > 0,
+                 foreign: foreign,
+                 bcvRate: bcvRate,
+                 reference: reference,
+@@ -169,8 +176,9 @@ class DocumentSummaryCard extends StatelessWidget {
+     children: [
+       for (final (i, item) in items.indexed) ...[
+         _line(item, i, width),
+-        if (item.hasDiscount) _discountLine(item, i, width),
+       ],
++      for (final (i, promotion) in promotions.indexed)
++        _promotionLine(promotion, i, width),
+     ],
+   );
+ 
+@@ -216,37 +224,35 @@ class DocumentSummaryCard extends StatelessWidget {
+     ],
+   );
+ 
+-  /// La promocion o regalo de un item, debajo de el: su texto y el monto
+-  /// que se rebaja, en negativo.
+-  Widget _discountLine(ContingencyItem item, int i, double width) => Row(
+-    key: Key('summary_discount_$i'),
+-    crossAxisAlignment: CrossAxisAlignment.start,
+-    spacing: AppSpacing.sm,
+-    children: [
+-      Expanded(
+-        child: Padding(
+-          padding: const EdgeInsets.only(left: AppSpacing.md),
+-          child: Text(
+-            (item.discountDescription ?? '').trim().isEmpty
+-                ? 'Descuento'
+-                : item.discountDescription!.trim(),
+-            style: AppTypography.cardDescription,
++  /// Una promocion o regalo, despues de los items: su texto y el monto que
++  /// rebaja (con IVA), en negativo.
++  Widget _promotionLine(DocumentPromotion promotion, int i, double width) =>
++      Row(
++        key: Key('summary_promotion_$i'),
++        crossAxisAlignment: CrossAxisAlignment.start,
++        spacing: AppSpacing.sm,
++        children: [
++          Expanded(
++            child: Text(
++              promotion.description.trim().isEmpty
++                  ? 'Promoción / Regalo'
++                  : promotion.description.trim(),
++              style: AppTypography.cardDescription,
++            ),
+           ),
+-        ),
+-      ),
+-      ConstrainedBox(
+-        constraints: BoxConstraints(maxWidth: width / 2),
+-        child: FittedBox(
+-          fit: BoxFit.scaleDown,
+-          alignment: Alignment.centerRight,
+-          child: Text(
+-            '-${formatCentsDigits(item.discountCents)}',
+-            style: AppTypography.cardDescription,
++          ConstrainedBox(
++            constraints: BoxConstraints(maxWidth: width / 2),
++            child: FittedBox(
++              fit: BoxFit.scaleDown,
++              alignment: Alignment.centerRight,
++              child: Text(
++                '-${formatCentsDigits(promotion.amountCents)}',
++                style: AppTypography.cardDescription,
++              ),
++            ),
+           ),
+-        ),
+-      ),
+-    ],
+-  );
++        ],
++      );
+ 
+   Widget _rows(List<(String, String)> rows) => Container(
+     margin: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
+@@ -301,7 +307,7 @@ class _TotalBand extends StatelessWidget {
+       'IVA',
+       if (foreign) 'IGTF',
+     ].join(' + ');
+-    return hasDiscount ? '$parts, con el descuento ya rebajado' : parts;
++    return hasDiscount ? '$parts, menos las promociones y regalos' : parts;
+   }
+ 
+   @override
+diff --git a/lib/features/invoicing/presentation/widgets/promotions_editor.dart b/lib/features/invoicing/presentation/widgets/promotions_editor.dart
+index 3c10720..446799d 100644
+--- a/lib/features/invoicing/presentation/widgets/promotions_editor.dart
++++ b/lib/features/invoicing/presentation/widgets/promotions_editor.dart
+@@ -14,8 +14,9 @@ import 'package:seniat/features/invoicing/presentation/widgets/contingency_items
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/option_select_field.dart';
+ 
+-/// Una promocion o regalo que se esta escribiendo: a que item se aplica, el
+-/// monto que se rebaja y el texto con que sale en la factura.
++/// Una promocion o regalo que se esta escribiendo: el bien que se regala, el
++/// monto que se rebaja (con IVA) y el texto con que sale en la factura, como
++/// una linea en negativo (18/12).
+ class PromotionDraft {
+   /// Crea la promocion vacia.
+   PromotionDraft({required this.id, this.itemId})
+@@ -29,7 +30,7 @@ class PromotionDraft {
+   /// todavia no se eligio.
+   int? itemId;
+ 
+-  /// Monto que se rebaja, en bolivares y sin IVA, como el precio.
++  /// Monto que se rebaja, en bolivares y con IVA.
+   final TextEditingController amount;
+ 
+   /// Texto con que sale en la factura: «Promoción 2x1».
+@@ -55,7 +56,7 @@ String? promotionProblem(
+   if (item == null) return 'Elige el producto.';
+   return discountAmountProblem(
+         promotion.amountCents,
+-        item.quantityValue * item.priceCents,
++        promotionCapCents(item.toItem()),
+       ) ??
+       discountDescriptionProblem(promotion.description.text);
+ }
+@@ -70,47 +71,42 @@ ContingencyItemDraft? _itemOf(
+   return null;
+ }
+ 
+-/// Los items de dominio de [items] con la promocion de cada uno, si tiene
+-/// (una por item, como pide el core).
+-List<ContingencyItem> itemsWithPromotions(
++/// Los items de dominio de [items]. El bien regalado va como un item normal,
++/// con su IVA: la promocion no lo cambia ([promotionsOf]).
++List<ContingencyItem> itemsOf(List<ContingencyItemDraft> items) => [
++  for (final draft in items) draft.toItem(),
++];
++
++/// Las promociones y regalos de [promotions] como lineas en negativo: cada
++/// una con el numero de la linea (desde 1) de su bien en [items]. Una
++/// promocion sin bien o sin monto no cuenta.
++List<DocumentPromotion> promotionsOf(
+   List<ContingencyItemDraft> items,
+   List<PromotionDraft> promotions,
+ ) => [
+-  for (final draft in items) _withPromotion(draft, promotions),
++  for (final promotion in promotions)
++    if (promotion.amountCents > 0 &&
++        items.indexWhere((i) => i.id == promotion.itemId) >= 0)
++      DocumentPromotion(
++        description: promotion.description.text.trim(),
++        amountCents: promotion.amountCents,
++        giftLine: items.indexWhere((i) => i.id == promotion.itemId) + 1,
++      ),
+ ];
+ 
+-ContingencyItem _withPromotion(
+-  ContingencyItemDraft draft,
+-  List<PromotionDraft> promotions,
+-) {
+-  final item = draft.toItem();
+-  for (final promotion in promotions) {
+-    if (promotion.itemId != draft.id || promotion.amountCents <= 0) continue;
+-    return ContingencyItem(
+-      description: item.description,
+-      quantity: item.quantity,
+-      priceCents: item.priceCents,
+-      vat: item.vat,
+-      discountCents: promotion.amountCents,
+-      discountDescription: promotion.description.text.trim(),
+-    );
+-  }
+-  return item;
+-}
+-
+-/// Lo que explica el bloque: es un descuento que rebaja la base y el IVA.
++/// Lo que explica el bloque: una linea en negativo que rebaja el total.
+ const promotionsExplanation =
+-    'Es un descuento: rebaja la base imponible y el IVA se calcula sobre el '
+-    'monto ya rebajado. Sale en la factura con su texto. Un regalo es el '
+-    'monto completo del producto.';
++    'El producto que regalas sale como un ítem normal, con su IVA. La '
++    'promoción es una línea en negativo que rebaja lo que se paga, sin '
++    'cambiar la base imponible ni el IVA. Un regalo es el precio completo '
++    'del producto con su IVA.';
+ 
+-/// «Promociones y regalos» de la factura y la proforma (10/12): cada uno se
+-/// aplica a un item, con un monto que no pasa del monto del item y el texto
+-/// con que sale en la factura.
+-///
+-/// Es un descuento (art. 25 de la Ley del IVA): rebaja la base imponible y
+-/// el IVA se calcula sobre lo rebajado. Un item admite una sola promocion,
+-/// asi que el selector no ofrece los que ya tienen una.
++/// «Promociones y regalos» de la factura y la proforma (18/12, como la web):
++/// cada uno es una linea en negativo sobre un item, con un monto (con IVA)
++/// que no pasa del precio del item con su IVA y el texto con que sale en la
++/// factura. No rebaja la base imponible ni el IVA, solo lo que se paga. Un
++/// item admite una sola promocion, asi que el selector no ofrece los que ya
++/// tienen una.
+ ///
+ /// No guarda estado: la pantalla es duena de [promotions] y redibuja con
+ /// [onChanged], [onAdd] y [onRemove].
+@@ -209,7 +205,7 @@ class PromotionsEditor extends StatelessWidget {
+   Widget _promotion(PromotionDraft promotion) {
+     final choices = _choices(promotion);
+     final item = _itemOf(promotion, items);
+-    final lineCents = item == null ? 0 : item.quantityValue * item.priceCents;
++    final lineCents = item == null ? 0 : promotionCapCents(item.toItem());
+     final selected = [
+       for (final (choice, label) in choices)
+         if (choice.id == promotion.itemId) label,
+@@ -246,11 +242,11 @@ class PromotionsEditor extends StatelessWidget {
+           ),
+         ContingencyMoneyField(
+           key: Key('promotion_${id}_amount'),
+-          label: 'Monto del descuento (sin IVA)',
++          label: 'Monto de la promoción (con IVA)',
+           controller: promotion.amount,
+           helperText: lineCents > 0
+-              ? 'Hasta ${formatCents(lineCents)}, el monto del producto. '
+-                    'Para un regalo, el monto completo.'
++              ? 'Hasta ${formatCents(lineCents)}, el precio del producto con '
++                    'su IVA. Para un regalo, el monto completo.'
+               : null,
+           errorText: showErrors || promotion.amountCents > lineCents
+               ? amountError
+diff --git a/test/features/invoicing/data/fiscal_document_dto_test.dart b/test/features/invoicing/data/fiscal_document_dto_test.dart
+index 976ff0c..6ae440f 100644
+--- a/test/features/invoicing/data/fiscal_document_dto_test.dart
++++ b/test/features/invoicing/data/fiscal_document_dto_test.dart
+@@ -76,6 +76,48 @@ void main() {
+       expect(doc.lines[1].discountDescription, isNull);
+     });
+ 
++    test('maps promociones as negative lines and the net total (18/12)', () {
++      final json = Map<String, dynamic>.of(
++        fixture('invoicing/document_invoice.json') as Map<String, dynamic>,
++      );
++      final totales = json['totales'] as Map<String, dynamic>;
++      json['totales'] = {
++        ...totales,
++        'promociones': 50.00,
++        'totalNeto': 182.00,
++      };
++      json['promociones'] = [
++        {
++          'descripcion': 'Promoción / Regalo: Silla',
++          'monto': 50.00,
++          'lineaRegalo': 1,
++        },
++      ];
++
++      final doc = FiscalDocumentDto.fromJson(json).toEntity();
++
++      expect(doc.promotions, hasLength(1));
++      expect(doc.promotions.single.description, 'Promoción / Regalo: Silla');
++      expect(doc.promotions.single.amountCents, 5000);
++      expect(doc.promotions.single.giftLine, 1);
++      expect(doc.totals.promotions, 5000);
++      expect(doc.totals.total, 18200);
++      // La base y el IVA vienen sin rebajar.
++      expect(
++        doc.totals.subtotal,
++        ((totales['subtotal'] as num) * 100).round(),
++      );
++    });
++
++    test('a document without promociones maps them to none', () {
++      final doc = FiscalDocumentDto.fromJson(
++        fixture('invoicing/document_invoice.json') as Map<String, dynamic>,
++      ).toEntity();
++
++      expect(doc.promotions, isEmpty);
++      expect(doc.totals.promotions, 0);
++    });
++
+     test('a document without discount maps it to zero', () {
+       final doc = FiscalDocumentDto.fromJson(
+         fixture('invoicing/document_invoice.json') as Map<String, dynamic>,
+diff --git a/test/features/invoicing/data/invoice_pdf_test.dart b/test/features/invoicing/data/invoice_pdf_test.dart
+index c6168a3..cff0182 100644
+--- a/test/features/invoicing/data/invoice_pdf_test.dart
++++ b/test/features/invoicing/data/invoice_pdf_test.dart
+@@ -5,6 +5,7 @@ import 'package:seniat/features/invoicing/data/dtos/fiscal_document_dto.dart';
+ import 'package:seniat/features/invoicing/data/invoice_pdf.dart';
+ import 'package:seniat/features/invoicing/domain/document_detail_logic.dart';
+ import 'package:seniat/features/invoicing/domain/document_totals_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_note.dart';
+ 
+@@ -338,6 +339,60 @@ void main() {
+     expect(ascii.decode(bytes.sublist(0, 5)), '%PDF-');
+   });
+ 
++  test(
++    'las promociones van como lineas en negativo, sin tocar la base',
++    () async {
++      const t = FiscalDocumentTotals(
++        generalBase: 50000,
++        reducedBase: 0,
++        exempt: 0,
++        generalVat: 8000,
++        reducedVat: 0,
++        totalVat: 8000,
++        subtotal: 50000,
++        total: 53000,
++        igtf: 0,
++        totalToPay: 53000,
++        promotions: 5000,
++      );
++      final rows = invoicePdfTotalRows(t);
++
++      expect(rows, contains(('Promociones y regalos', -5000, false)));
++      expect(rows, contains(('Base imponible 16,00 %', 50000, false)));
++      expect(rows, contains(('IVA 16,00 %', 8000, false)));
++      // Sin promociones la fila no sale.
++      expect(
++        invoicePdfTotalRows(_invoice().totals).map((r) => r.$1),
++        isNot(contains('Promociones y regalos')),
++      );
++
++      final d = _invoice();
++      final bytes = await buildInvoicePdf(
++        FiscalDocument(
++          id: d.id,
++          type: d.type,
++          typeLabel: d.typeLabel,
++          number: d.number,
++          status: d.status,
++          issuedAt: d.issuedAt,
++          issuer: d.issuer,
++          receiver: d.receiver,
++          lines: d.lines,
++          pricesIncludeVat: d.pricesIncludeVat,
++          totals: t,
++          promotions: const [
++            DocumentPromotion(
++              description: 'Promoción / Regalo: Silla',
++              amountCents: 5000,
++              giftLine: 1,
++            ),
++          ],
++        ),
++      );
++      expect(ascii.decode(bytes.sublist(0, 5)), '%PDF-');
++    },
++  );
++
+   test('una factura con A tambien se arma', () async {
+     final d = _invoice();
+     final bytes = await buildInvoicePdf(
+diff --git a/test/features/invoicing/domain/document_totals_logic_test.dart b/test/features/invoicing/domain/document_totals_logic_test.dart
+index 257fa4a..dbd23f0 100644
+--- a/test/features/invoicing/domain/document_totals_logic_test.dart
++++ b/test/features/invoicing/domain/document_totals_logic_test.dart
+@@ -3,16 +3,14 @@ import 'package:seniat/features/invoicing/domain/contingency_logic.dart';
+ import 'package:seniat/features/invoicing/domain/document_totals_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ 
+-/// Silla 2 x 100 G con descuento 50 + Mesa 1 x 300 G: el ejemplo de la guia
+-/// del core (§5.7).
+-const _coreExample = [
++/// Silla 2 x 100 G + Mesa 1 x 300 G, con la Silla regalada: el bien va como
++/// un item normal y la promocion es una linea en negativo (18/12).
++const _items = [
+   ContingencyItem(
+     description: 'Silla',
+     quantity: 2,
+     priceCents: 10000,
+     vat: VatRate.general,
+-    discountCents: 5000,
+-    discountDescription: 'Promoción 2x1',
+   ),
+   ContingencyItem(
+     description: 'Mesa',
+@@ -23,79 +21,125 @@ const _coreExample = [
+ ];
+ 
+ void main() {
+-  group('computeDraftTotals', () {
+-    test('the core example: base 450, IVA 72, total 522, discount 50', () {
+-      final t = computeDraftTotals(_coreExample);
+-
+-      expect(t.baseOf(VatRate.general), 45000);
+-      expect(t.vatOf(VatRate.general), 7200);
+-      expect(t.total, 52200);
+-      expect(t.discount, 5000);
+-      expect(t.subtotal, 45000);
++  group('computeDraftTotals con promociones (linea en negativo)', () {
++    test('the promotion lowers the total, not the base or the IVA', () {
++      // Una silla (100 + 16 de IVA) regalada.
++      final t = computeDraftTotals(
++        _items,
++        promotions: const [
++          DocumentPromotion(
++            description: 'Promoción / Regalo: Silla',
++            amountCents: 11600,
++            giftLine: 1,
++          ),
++        ],
++      );
++
++      expect(t.baseOf(VatRate.general), 50000);
++      expect(t.vatOf(VatRate.general), 8000);
++      expect(t.subtotal, 50000);
++      expect(t.totalVat, 8000);
++      expect(t.gross, 58000);
++      expect(t.promotions, 11600);
++      expect(t.total, 58000 - 11600);
+     });
+ 
+-    test('prices with VAT: 116 - 11,60 gives base 90 and IVA 14,40', () {
+-      final t = computeDraftTotals(const [
+-        ContingencyItem(
+-          description: 'x',
+-          quantity: 1,
+-          priceCents: 11600,
+-          vat: VatRate.general,
+-          discountCents: 1160,
+-          discountDescription: 'Promo',
+-        ),
+-      ], pricesIncludeVat: true);
+-
+-      expect(t.baseOf(VatRate.general), 9000);
+-      expect(t.vatOf(VatRate.general), 1440);
+-      expect(t.total, 10440);
+-      expect(t.discount, 1160);
++    test('without promotions nothing changes', () {
++      final t = computeDraftTotals(_items);
++
++      expect(t.promotions, 0);
++      expect(t.total, 58000);
+     });
+ 
+-    test('the discount lowers the line before the base, by rate', () {
+-      final t = computeDraftTotals(const [
+-        ContingencyItem(
+-          description: 'Importado',
+-          quantity: 1,
+-          priceCents: 100000,
+-          vat: VatRate.additional,
+-          discountCents: 10000,
+-          discountDescription: 'Promo',
+-        ),
+-        ContingencyItem(
+-          description: 'Harina',
+-          quantity: 2,
+-          priceCents: 5000,
+-          vat: VatRate.exempt,
+-          discountCents: 2500,
+-          discountDescription: 'Regalo',
+-        ),
+-      ]);
++    test('prices with VAT: the promotion still leaves base and IVA alone', () {
++      final t = computeDraftTotals(
++        const [
++          ContingencyItem(
++            description: 'x',
++            quantity: 1,
++            priceCents: 11600,
++            vat: VatRate.general,
++          ),
++        ],
++        pricesIncludeVat: true,
++        promotions: const [
++          DocumentPromotion(
++            description: 'Promo',
++            amountCents: 1160,
++            giftLine: 1,
++          ),
++        ],
++      );
+ 
+-      expect(t.baseOf(VatRate.additional), 90000);
+-      expect(t.vatOf(VatRate.additional), 27900);
+-      expect(t.baseOf(VatRate.exempt), 7500);
+-      expect(t.vatOf(VatRate.exempt), 0);
+-      expect(t.discount, 12500);
+-      expect(t.total, 90000 + 27900 + 7500);
++      expect(t.baseOf(VatRate.general), 10000);
++      expect(t.vatOf(VatRate.general), 1600);
++      expect(t.total, 11600 - 1160);
+     });
+ 
+-    test('a full gift leaves the line in zero', () {
+-      final t = computeDraftTotals(const [
+-        ContingencyItem(
+-          description: 'Regalo',
+-          quantity: 1,
+-          priceCents: 2000,
+-          vat: VatRate.general,
+-          discountCents: 2000,
+-          discountDescription: 'Obsequio',
+-        ),
+-      ]);
++    test('a full gift (price with IVA) leaves the total in zero', () {
++      const gift = ContingencyItem(
++        description: 'Regalo',
++        quantity: 1,
++        priceCents: 2000,
++        vat: VatRate.general,
++      );
++      final t = computeDraftTotals(
++        const [gift],
++        promotions: [
++          DocumentPromotion(
++            description: 'Obsequio',
++            amountCents: promotionCapCents(gift),
++            giftLine: 1,
++          ),
++        ],
++      );
+ 
++      expect(promotionCapCents(gift), 2320);
+       expect(t.total, 0);
+-      expect(t.discount, 2000);
++      expect(t.baseOf(VatRate.general), 2000);
++      expect(t.vatOf(VatRate.general), 320);
+     });
+ 
++    test('the cap per rate: additional 31 %, exempt has no IVA', () {
++      const imported = ContingencyItem(
++        description: 'Importado',
++        quantity: 1,
++        priceCents: 100000,
++        vat: VatRate.additional,
++      );
++      const flour = ContingencyItem(
++        description: 'Harina',
++        quantity: 2,
++        priceCents: 5000,
++        vat: VatRate.exempt,
++      );
++
++      expect(promotionCapCents(imported), 131000);
++      expect(promotionCapCents(flour), 10000);
++    });
++
++    test('the promotions never take more than the total', () {
++      final t = computeDraftTotals(
++        const [
++          ContingencyItem(
++            description: 'x',
++            quantity: 1,
++            priceCents: 1000,
++            vat: VatRate.exempt,
++          ),
++        ],
++        promotions: const [
++          DocumentPromotion(description: 'a', amountCents: 800, giftLine: 1),
++          DocumentPromotion(description: 'b', amountCents: 800, giftLine: 1),
++        ],
++      );
++
++      expect(t.promotions, 1000);
++      expect(t.total, 0);
++    });
++  });
++
++  group('computeDraftTotals', () {
+     test('rounds once per rate, half up, like the core', () {
+       // 3 lineas de 0,05 al 16 %: 0,15 * 16 % = 0,024 -> 0,02 (no 3 x 0,01).
+       final t = computeDraftTotals([
+@@ -110,11 +154,16 @@ void main() {
+       expect(t.vatOf(VatRate.general), 2);
+     });
+ 
+-    test('computeTotals uses the same numbers', () {
+-      final totals = computeTotals(_coreExample);
+-      expect(totals.baseCents, 45000);
+-      expect(totals.vatCents, 7200);
+-      expect(totals.totalCents, 52200);
++    test('computeTotals uses the same numbers, less the promotions', () {
++      final totals = computeTotals(
++        _items,
++        promotions: const [
++          DocumentPromotion(description: 'x', amountCents: 5000, giftLine: 1),
++        ],
++      );
++      expect(totals.baseCents, 50000);
++      expect(totals.vatCents, 8000);
++      expect(totals.totalCents, 53000);
+     });
+   });
+ 
+@@ -144,12 +193,12 @@ void main() {
+   });
+ 
+   group('promotion fields', () {
+-    test('the amount is capped by the line amount', () {
++    test('the amount is capped by the price with IVA', () {
+       expect(discountAmountProblem(20000, 20000), isNull);
+       expect(discountAmountProblem(5000, 20000), isNull);
+       expect(
+         discountAmountProblem(20001, 20000),
+-        'No puede pasar del monto del producto.',
++        'No puede pasar del precio del producto con su IVA.',
+       );
+       expect(
+         discountAmountProblem(0, 20000),
+diff --git a/test/features/invoicing/domain/invoice_draft_logic_test.dart b/test/features/invoicing/domain/invoice_draft_logic_test.dart
+index 46780d8..7d9d9fb 100644
+--- a/test/features/invoicing/domain/invoice_draft_logic_test.dart
++++ b/test/features/invoicing/domain/invoice_draft_logic_test.dart
+@@ -513,15 +513,13 @@ void main() {
+     });
+   });
+ 
+-  group('promociones y regalos (10/12)', () {
+-    const discounted = [
++  group('promociones y regalos como linea en negativo (18/12)', () {
++    const items = [
+       ContingencyItem(
+         description: 'Silla',
+         quantity: 2,
+         priceCents: 10000,
+         vat: VatRate.general,
+-        discountCents: 5000,
+-        discountDescription: '  Promoción 2x1 ',
+       ),
+       ContingencyItem(
+         description: 'Mesa',
+@@ -530,69 +528,82 @@ void main() {
+         vat: VatRate.general,
+       ),
+     ];
++    const promotions = [
++      DocumentPromotion(
++        description: '  Promoción 2x1 ',
++        amountCents: 5000,
++        giftLine: 1,
++      ),
++    ];
+ 
+-    ProformaRequest request() => const ProformaRequest(
+-      issuer: FiscalParty(taxId: 'J000000011', name: 'EMISOR C.A.'),
+-      receiver: FiscalParty(taxId: 'J403456789', name: 'CLIENTE C.A.'),
++    ProformaRequest request({
++      List<DocumentPromotion> promos = promotions,
++    }) => ProformaRequest(
++      issuer: const FiscalParty(taxId: 'J000000011', name: 'EMISOR C.A.'),
++      receiver: const FiscalParty(taxId: 'J403456789', name: 'CLIENTE C.A.'),
+       place: 'Caracas',
+-      items: discounted,
++      items: items,
++      promotions: promos,
+       form: PaymentForm.bolivares,
+       condition: PaymentCondition.cash,
+     );
+ 
+-    test('toJson sends descuento and its text only on the item with one', () {
+-      final items = request().toJson()['items'] as List<dynamic>;
++    test('toJson sends promociones apart and no descuento in the items', () {
++      final json = request().toJson();
++      final lines = json['items'] as List<dynamic>;
+ 
+-      expect(items[0], {
++      expect(lines[0], {
+         'descripcion': 'Silla',
+         'cantidad': 2,
+         'precio': 100.0,
+         'alicuota': 'G',
+-        'descuento': 50.0,
+-        'descuentoDescripcion': 'Promoción 2x1',
+       });
+-      expect(items[1], isNot(contains('descuento')));
+-      expect(items[1], isNot(contains('descuentoDescripcion')));
++      expect(json['promociones'], [
++        {
++          'descripcion': 'Promoción 2x1',
++          'monto': 50.0,
++          'lineaRegalo': 1,
++        },
++      ]);
+     });
+ 
+-    test('toJson cuts the text of the discount to 250', () {
+-      final long = ProformaRequest(
+-        issuer: const FiscalParty(taxId: 'J000000011', name: 'E'),
+-        receiver: const FiscalParty(taxId: 'J403456789', name: 'C'),
+-        place: 'Caracas',
+-        items: [
+-          ContingencyItem(
+-            description: 'x',
+-            quantity: 1,
+-            priceCents: 100,
+-            vat: VatRate.general,
+-            discountCents: 10,
+-            discountDescription: 'a' * 300,
++    test('without promotions the key does not travel', () {
++      expect(
++        request(promos: const []).toJson(),
++        isNot(contains('promociones')),
++      );
++    });
++
++    test('toJson cuts the text of the promotion to 250', () {
++      final long = request(
++        promos: [
++          DocumentPromotion(
++            description: 'a' * 300,
++            amountCents: 10,
++            giftLine: 1,
+           ),
+         ],
+-        form: PaymentForm.bolivares,
+-        condition: PaymentCondition.cash,
+       );
+-      final item = (long.toJson()['items'] as List<dynamic>).single as Map;
+-      expect((item['descuentoDescripcion'] as String).length, 250);
++      final promo =
++          (long.toJson()['promociones'] as List<dynamic>).single as Map;
++      expect((promo['descripcion'] as String).length, 250);
+     });
+ 
+-    test('draftDocument carries the discount like the core response', () {
++    test('draftDocument carries the promotion like the core response', () {
+       final doc = draftDocument(
+         request(),
+         proforma: true,
+-        now: DateTime.utc(2026, 12, 10),
++        now: DateTime.utc(2026, 12, 18),
+       );
+ 
+-      expect(doc.totals.generalBase, 45000);
+-      expect(doc.totals.generalVat, 7200);
+-      expect(doc.totals.total, 52200);
+-      expect(doc.totals.discount, 5000);
++      // Base 500 y IVA 80 no se rebajan; el total si: 580 - 50.
++      expect(doc.totals.generalBase, 50000);
++      expect(doc.totals.generalVat, 8000);
++      expect(doc.totals.promotions, 5000);
++      expect(doc.totals.total, 53000);
++      expect(doc.promotions.single.giftLine, 1);
+       expect(doc.lines[0].amountCents, 20000);
+-      expect(doc.lines[0].discountCents, 5000);
+-      expect(doc.lines[0].discountDescription, 'Promoción 2x1');
+-      expect(doc.lines[0].netCents, 15000);
+-      expect(doc.lines[1].discountCents, isNull);
++      expect(doc.lines[0].discountCents, isNull);
+     });
+ 
+     test('the credit days travel only on credit', () {
+@@ -600,7 +611,7 @@ void main() {
+         issuer: FiscalParty(taxId: 'J000000011', name: 'E'),
+         receiver: FiscalParty(taxId: 'J403456789', name: 'C'),
+         place: 'Caracas',
+-        items: discounted,
++        items: items,
+         form: PaymentForm.bolivares,
+         condition: PaymentCondition.credit,
+         creditDays: 30,
+diff --git a/test/features/invoicing/domain/note_qr_test.dart b/test/features/invoicing/domain/note_qr_test.dart
+index 13d3af6..d478094 100644
+--- a/test/features/invoicing/domain/note_qr_test.dart
++++ b/test/features/invoicing/domain/note_qr_test.dart
+@@ -710,7 +710,6 @@ void main() {
+       expect(ok.items[0].description, 'Silla');
+       expect(ok.items[0].quantity, 2);
+       expect(ok.items[0].priceCents, 7500);
+-      expect(ok.items[0].discountCents, 0);
+       expect(ok.items[1].quantity, 1);
+       expect(ok.items[1].priceCents, 30000);
+       expect(ok.totalCents, 52200);
+diff --git a/test/features/invoicing/presentation/document_wizard_test.dart b/test/features/invoicing/presentation/document_wizard_test.dart
+index 30884e2..47e34fe 100644
+--- a/test/features/invoicing/presentation/document_wizard_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_test.dart
+@@ -1915,7 +1915,7 @@ void main() {
+     });
+   });
+ 
+-  group('promociones y regalos (10/12)', () {
++  group('promociones y regalos como linea en negativo (18/12)', () {
+     /// Paso 2 con Silla 2 x 100,00 y una promocion de [amount] (digitos del
+     /// campo de centimos) con [text].
+     Future<void> toPromotion(
+@@ -1940,7 +1940,7 @@ void main() {
+       await tester.pumpAndSettle();
+     }
+ 
+-    testWidgets('the block starts as a link and explains the discount', (
++    testWidgets('the block starts as a link and explains the negative line', (
+       tester,
+     ) async {
+       await _pump(tester);
+@@ -1951,70 +1951,87 @@ void main() {
+ 
+       expect(find.text('Promociones y regalos'), findsOneWidget);
+       expect(find.text(promotionsExplanation), findsOneWidget);
+-      expect(promotionsExplanation, contains('rebaja la base imponible'));
+-      expect(promotionsExplanation, contains('el IVA se calcula'));
++      expect(promotionsExplanation, contains('línea en negativo'));
++      expect(promotionsExplanation, contains('sin cambiar la base'));
+     });
+ 
+-    testWidgets('a proforma sends the discount in its item', (tester) async {
++    testWidgets('a proforma sends the promotion as a negative line', (
++      tester,
++    ) async {
+       await _pump(tester, proforma: true);
+       _stubSigning();
+       await toPromotion(tester);
+       await _tap(tester, 'draft_continue');
+ 
+-      // 2 x 100,00 - 50,00 = 150,00; IVA 24,00; total 174,00.
+-      expect(find.text('Descuento'), findsOneWidget);
++      // 2 x 100,00 = 200,00; IVA 32,00; la promocion rebaja 50,00 del total
++      // sin tocar la base ni el IVA: 232,00 - 50,00 = 182,00.
++      expect(find.text('Promociones y regalos'), findsWidgets);
+       expect(find.text('Bs. -50,00'), findsOneWidget);
+-      expect(find.byKey(const Key('summary_discount_0')), findsOneWidget);
+-      expect(find.text('Bs. 150,00'), findsWidgets);
+-      expect(find.text('Bs. 24,00'), findsWidgets);
++      expect(find.byKey(const Key('summary_promotion_0')), findsOneWidget);
++      expect(find.text('Bs. 200,00'), findsWidgets);
++      expect(find.text('Bs. 32,00'), findsWidgets);
+       expect(
+         tester
+             .widget<BolivaresAmount>(
+               find.byKey(const Key('draft_total_to_pay')),
+             )
+             .cents,
+-        17400,
++        18200,
+       );
+       final preview = _previewDocument(tester);
+-      expect(preview.totals.discount, 5000);
+-      expect(preview.lines.single.discountCents, 5000);
++      expect(preview.totals.promotions, 5000);
++      expect(preview.totals.generalBase, 20000);
++      expect(preview.totals.generalVat, 3200);
++      expect(preview.totals.total, 18200);
++      expect(preview.promotions.single.giftLine, 1);
++      expect(preview.lines.single.discountCents, isNull);
+ 
+       await _tap(tester, 'draft_confirm');
+       await _tap(tester, 'draft_save');
+ 
+       final sent = _sentRequest();
+-      final item = sent.items.single;
+-      expect(item.discountCents, 5000);
+-      expect(item.discountDescription, 'Promoción 2x1');
+-      final json = (sent.toJson()['items'] as List<dynamic>).single as Map;
+-      expect(json['descuento'], 50.0);
+-      expect(json['descuentoDescripcion'], 'Promoción 2x1');
++      expect(sent.items.single.amountCents, 20000);
++      expect(sent.promotions.single.amountCents, 5000);
++      final json = sent.toJson();
++      expect(
++        (json['items'] as List<dynamic>).single,
++        isNot(contains('descuento')),
++      );
++      expect(json['promociones'], [
++        {
++          'descripcion': 'Promoción 2x1',
++          'monto': 50.0,
++          'lineaRegalo': 1,
++        },
++      ]);
+     });
+ 
+-    testWidgets('the invoice charges the total with the discount', (
++    testWidgets('the invoice charges the total less the promotion', (
+       tester,
+     ) async {
+       await _pump(tester);
+       await toPromotion(tester);
+ 
+-      expect(_button(tester, 'draft_charge').label, 'Cobrar Bs. 174,00');
++      expect(_button(tester, 'draft_charge').label, 'Cobrar Bs. 182,00');
+       await _tap(tester, 'draft_charge');
+       expect(
+         find.descendant(
+           of: find.byType(ChargeSheet),
+-          matching: find.text('Descuento'),
++          matching: find.text('Promociones y regalos'),
+         ),
+         findsOneWidget,
+       );
+       expect(find.text('Promoción 2x1'), findsWidgets);
+     });
+ 
+-    testWidgets('the amount cannot pass the product amount', (tester) async {
++    testWidgets('the amount cannot pass the product price with its IVA', (
++      tester,
++    ) async {
+       await _pump(tester, proforma: true);
+-      await toPromotion(tester, amount: '20001');
++      await toPromotion(tester, amount: '23201');
+ 
+       expect(
+-        find.text('No puede pasar del monto del producto.'),
++        find.text('No puede pasar del precio del producto con su IVA.'),
+         findsOneWidget,
+       );
+       await _tap(tester, 'draft_continue');
+@@ -2027,11 +2044,16 @@ void main() {
+       );
+     });
+ 
+-    testWidgets('a full gift is the whole product amount', (tester) async {
++    testWidgets('a full gift is the whole product price with its IVA', (
++      tester,
++    ) async {
+       await _pump(tester);
+-      await toPromotion(tester, amount: '20000', text: 'Obsequio');
++      await toPromotion(tester, amount: '23200', text: 'Obsequio');
+ 
+-      expect(find.text('No puede pasar del monto del producto.'), findsNothing);
++      expect(
++        find.text('No puede pasar del precio del producto con su IVA.'),
++        findsNothing,
++      );
+       expect(_button(tester, 'draft_charge').label, 'Cobrar Bs. 0,00');
+     });
+ 
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,8 @@
+name: face_liveness_detector
+description: >-
+  Stub vacio de face_liveness_detector para el SDK de Apacuana. Ver README.
+version: 0.2.11+stub
+publish_to: none
+
+environment:
+  sdk: ">=3.9.0 <4.0.0"

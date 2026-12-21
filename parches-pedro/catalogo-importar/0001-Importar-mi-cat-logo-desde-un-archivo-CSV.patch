@@ -1,0 +1,1742 @@
+From b24046ab613f9afad87dafa6e30dda9d9d70ef7d Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 14:31:20 -0400
+Subject: [PATCH] =?UTF-8?q?Importar=20mi=20cat=C3=A1logo=20desde=20un=20ar?=
+ =?UTF-8?q?chivo=20CSV?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Mi catálogo → Más acciones → Importar desde Excel: plantilla, selector de
+archivo (file_picker, aprobado), revisión por fila con omitir, elegir
+actualizar o agregar los repetidos e importar con
+POST /api/invoicing/catalog/import. Hasta 2.000 filas.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  27 +
+ lib/core/device/device_providers.dart         |   6 +
+ lib/core/device/device_providers.g.dart       |  52 ++
+ lib/core/device/file_picker_service.dart      |  47 ++
+ .../data/catalog_repository_impl.dart         |  43 ++
+ .../invoicing/data/dtos/catalog_dto.dart      |  20 +
+ .../domain/catalog_import_logic.dart          | 165 ++++++
+ .../invoicing/domain/catalog_repository.dart  |  11 +
+ .../domain/entities/catalog_import.dart       | 111 ++++
+ .../presentation/catalog_notifier.dart        |   8 +
+ .../screens/catalog_import_screen.dart        | 431 ++++++++++++++++
+ .../presentation/screens/catalog_screen.dart  |  10 +
+ pubspec.lock                                  |  64 +++
+ pubspec.yaml                                  |   3 +
+ .../invoicing/catalog_import_test.dart        | 483 ++++++++++++++++++
+ 15 files changed, 1481 insertions(+)
+ create mode 100644 lib/core/device/file_picker_service.dart
+ create mode 100644 lib/features/invoicing/domain/catalog_import_logic.dart
+ create mode 100644 lib/features/invoicing/domain/entities/catalog_import.dart
+ create mode 100644 lib/features/invoicing/presentation/screens/catalog_import_screen.dart
+ create mode 100644 test/features/invoicing/catalog_import_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..5fc0228 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,30 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Importar mi catálogo desde un archivo (A1, 19/12/2026)
++
++**Mi catálogo → Más acciones → Importar desde Excel.** Igual que la web: se
++baja la plantilla (`nombre;seccion;iva;codigo`, con dos filas de ejemplo), se
++llena en Excel y se guarda como **CSV**; se elige el archivo y se revisa antes
++de importar.
++
++- **Dependencia nueva:** `file_picker` (aprobada el 19/12/2026) por
++  `FilePickerService` en `core/device`, con selector nativo (sin permiso de
++  almacenamiento en Android). Los tests lo reemplazan por un fake.
++- **Lectura:** `parseCatalogCsv` (dominio, sin Flutter): separador `;` o `,`,
++  BOM, comillas, columnas por nombre sin tildes ni mayúsculas y en cualquier
++  orden. Solo CSV; leer .xlsx queda para cuando haya un paquete de Excel
++  compatible con `pdf` (el paquete `excel` exige `xml` <7).
++- **Revisión:** cada fila se valida (nombre de 2 a 120, IVA 16, 8, 31 o E,
++  código de hasta 40) y se puede **omitir**; no se importa mientras queden
++  filas con observaciones. Las que ya están en el catálogo (mismo nombre y
++  sección) o repetidas en el archivo piden elegir **actualizar** (cambia IVA y
++  código) o **agregar** como nuevos. Hasta 2.000 filas por archivo.
++- **Contrato (el del core, ya publicado):** `POST /api/invoicing/catalog/import`
++  con `{ filas: [{ fila, nombre, seccion, alicuota, codigo? }], duplicados:
++  ACTUALIZAR|AGREGAR }` → `{ creados, actualizados }`. Si rechaza alguna
++  fila, 422 `IMPORTACION_INVALIDA` con `filas: [{ fila, problema }]` y no
++  importa nada; la app las muestra. Las secciones nuevas las crea el core.
++- **Diferencia con la web:** la web deja corregir nombre e IVA en la tabla; en
++  el teléfono se omite la fila o se corrige el archivo y se elige de nuevo.
+diff --git a/lib/core/device/device_providers.dart b/lib/core/device/device_providers.dart
+index 37306ec..95b3cdd 100644
+--- a/lib/core/device/device_providers.dart
++++ b/lib/core/device/device_providers.dart
+@@ -9,6 +9,7 @@ import 'package:seniat/core/device/camera_facade.dart';
+ import 'package:seniat/core/device/device_identity_service.dart';
+ import 'package:seniat/core/device/device_key_service.dart';
+ import 'package:seniat/core/device/external_link_service.dart';
++import 'package:seniat/core/device/file_picker_service.dart';
+ import 'package:seniat/core/device/file_share_service.dart';
+ import 'package:seniat/core/device/image_picker_service.dart';
+ import 'package:seniat/core/device/permission_service.dart';
+@@ -73,6 +74,11 @@ ExternalLinkService externalLinkService(Ref ref) =>
+ @Riverpod(keepAlive: true)
+ FileShareService fileShareService(Ref ref) => const PlatformFileShareService();
+ 
++/// Selector de archivos del sistema.
++@Riverpod(keepAlive: true)
++FilePickerService filePickerService(Ref ref) =>
++    const PlatformFilePickerService();
++
+ /// Selector de imagenes del sistema.
+ @Riverpod(keepAlive: true)
+ ImagePickerService imagePickerService(Ref ref) =>
+diff --git a/lib/core/device/device_providers.g.dart b/lib/core/device/device_providers.g.dart
+index b67b23b..0d29568 100644
+--- a/lib/core/device/device_providers.g.dart
++++ b/lib/core/device/device_providers.g.dart
+@@ -480,6 +480,58 @@ final class FileShareServiceProvider
+ 
+ String _$fileShareServiceHash() => r'59bc9ced8e881173fe278a43cc8bcb5ae4fa4736';
+ 
++/// Selector de archivos del sistema.
++
++@ProviderFor(filePickerService)
++final filePickerServiceProvider = FilePickerServiceProvider._();
++
++/// Selector de archivos del sistema.
++
++final class FilePickerServiceProvider
++    extends
++        $FunctionalProvider<
++          FilePickerService,
++          FilePickerService,
++          FilePickerService
++        >
++    with $Provider<FilePickerService> {
++  /// Selector de archivos del sistema.
++  FilePickerServiceProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: null,
++        name: r'filePickerServiceProvider',
++        isAutoDispose: false,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$filePickerServiceHash();
++
++  @$internal
++  @override
++  $ProviderElement<FilePickerService> $createElement(
++    $ProviderPointer pointer,
++  ) => $ProviderElement(pointer);
++
++  @override
++  FilePickerService create(Ref ref) {
++    return filePickerService(ref);
++  }
++
++  /// {@macro riverpod.override_with_value}
++  Override overrideWithValue(FilePickerService value) {
++    return $ProviderOverride(
++      origin: this,
++      providerOverride: $SyncValueProvider<FilePickerService>(value),
++    );
++  }
++}
++
++String _$filePickerServiceHash() => r'0314d2da6be954b7ea56d3233b410c704d54aa4a';
++
+ /// Selector de imagenes del sistema.
+ 
+ @ProviderFor(imagePickerService)
+diff --git a/lib/core/device/file_picker_service.dart b/lib/core/device/file_picker_service.dart
+new file mode 100644
+index 0000000..3fd799b
+--- /dev/null
++++ b/lib/core/device/file_picker_service.dart
+@@ -0,0 +1,47 @@
++import 'dart:typed_data';
++
++import 'package:file_picker/file_picker.dart';
++
++/// Un archivo elegido por el usuario: su nombre y sus bytes.
++class PickedFile {
++  /// Crea el archivo.
++  const PickedFile({required this.bytes, required this.name});
++
++  /// Los bytes del archivo, tal cual.
++  final Uint8List bytes;
++
++  /// El nombre del archivo (`catalogo.csv`).
++  final String name;
++}
++
++/// Elige un archivo de los que el usuario tiene en el telefono.
++///
++/// Existe como abstraccion para que los tests no dependan del canal nativo.
++// La interfaz de un metodo es intencional: permite sustituir el selector
++// nativo por un fake en las pruebas de la pantalla.
++// ignore: one_member_abstracts
++abstract interface class FilePickerService {
++  /// Abre el selector del sistema con solo las [extensions] dadas (sin el
++  /// punto). `null` si se cerro sin elegir.
++  Future<PickedFile?> pickFile({required List<String> extensions});
++}
++
++/// [FilePickerService] sobre `file_picker`.
++///
++/// En Android usa el selector de documentos del sistema (no pide permiso de
++/// almacenamiento) y en iOS el de Archivos. El archivo se lee entero: lo que
++/// se elige son tablas chicas.
++class PlatformFilePickerService implements FilePickerService {
++  /// Crea el servicio.
++  const PlatformFilePickerService();
++
++  @override
++  Future<PickedFile?> pickFile({required List<String> extensions}) async {
++    final file = await FilePicker.pickFile(
++      type: FileType.custom,
++      allowedExtensions: extensions,
++    );
++    if (file == null) return null;
++    return PickedFile(bytes: await file.readAsBytes(), name: file.name);
++  }
++}
+diff --git a/lib/features/invoicing/data/catalog_repository_impl.dart b/lib/features/invoicing/data/catalog_repository_impl.dart
+index 652d0ae..3b53508 100644
+--- a/lib/features/invoicing/data/catalog_repository_impl.dart
++++ b/lib/features/invoicing/data/catalog_repository_impl.dart
+@@ -4,8 +4,10 @@ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/core/network/retry_interceptor.dart';
+ import 'package:seniat/features/invoicing/data/dtos/catalog_dto.dart';
+ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
++import 'package:seniat/features/invoicing/domain/catalog_import_logic.dart';
+ import 'package:seniat/features/invoicing/domain/catalog_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
+ 
+ /// [CatalogRepository] contra el core por el api-gateway
+ /// (`/api/invoicing/catalog/**` → `/api/v1/me/catalogo/**`), con el JWT del
+@@ -132,6 +134,31 @@ class CatalogRepositoryImpl implements CatalogRepository {
+   @override
+   Future<Result<void>> deleteCombo(String id) => _delete('combos', id);
+ 
++  @override
++  Future<Result<CatalogImportResult>> importProducts(
++    List<CatalogImportRow> rows,
++    CatalogImportMode mode,
++  ) {
++    if (rows.isEmpty || rows.length > catalogImportMaxRows) {
++      return Future.value(
++        const Error(
++          ValidationFailure(
++            message: 'Importa entre 1 y 2.000 productos por archivo.',
++          ),
++        ),
++      );
++    }
++    return _send<Map<String, dynamic>, CatalogImportResult>(
++      () => _dio.post<Map<String, dynamic>>(
++        '$_base/import',
++        data: catalogImportBody(rows, mode),
++        options: _noRetry,
++      ),
++      CatalogDto.importResult,
++      failureOf: _importFailure,
++    );
++  }
++
+   @override
+   Future<Result<void>> recordUsage(CatalogUsage usage) async {
+     if (usage.isEmpty) return const Success(null);
+@@ -157,6 +184,22 @@ class CatalogRepositoryImpl implements CatalogRepository {
+     }
+   }
+ 
++  /// El fallo de una importacion; con `IMPORTACION_INVALIDA` lleva en `cause`
++  /// las filas que el core rechazo.
++  static Failure _importFailure(DioException e) {
++    final base = facturadorFailure(e);
++    final body = e.response?.data;
++    if (body is! Map<String, dynamic> ||
++        body['codigo'] != 'IMPORTACION_INVALIDA') {
++      return base;
++    }
++    return ValidationFailure(
++      message: base.message,
++      code: base.code,
++      cause: CatalogImportRejected(CatalogDto.importProblems(body['filas'])),
++    );
++  }
++
+   /// El fallo de una seccion; con `SECCION_DUPLICADA` lleva en `cause` la
+   /// seccion que ya existe (`seccionId`), para usarla.
+   static Failure _sectionFailure(DioException e) {
+diff --git a/lib/features/invoicing/data/dtos/catalog_dto.dart b/lib/features/invoicing/data/dtos/catalog_dto.dart
+index 56638a2..b566e8c 100644
+--- a/lib/features/invoicing/data/dtos/catalog_dto.dart
++++ b/lib/features/invoicing/data/dtos/catalog_dto.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ 
+ /// JSON de Mi catalogo del core (`CatalogoResponse` y los cuerpos de
+@@ -29,6 +30,25 @@ abstract final class CatalogDto {
+     );
+   }
+ 
++  /// Respuesta de `POST /api/invoicing/catalog/import`: `{ creados,
++  /// actualizados }`.
++  static CatalogImportResult importResult(Map<String, dynamic> json) =>
++      CatalogImportResult(
++        created: (json['creados'] as num?)?.toInt() ?? 0,
++        updated: (json['actualizados'] as num?)?.toInt() ?? 0,
++      );
++
++  /// Las filas que el core rechazo (`filas: [{ fila, problema }]`).
++  static List<CatalogImportProblem> importProblems(Object? raw) => [
++    if (raw is List<dynamic>)
++      for (final item in raw)
++        if (item is Map<String, dynamic> && item['fila'] is num)
++          CatalogImportProblem(
++            row: (item['fila']! as num).toInt(),
++            message: (item['problema'] as String?) ?? 'Revisa esta fila.',
++          ),
++  ];
++
+   /// Una `Seccion`.
+   static CatalogSection section(Map<String, dynamic> json) => CatalogSection(
+     id: json['id']! as String,
+diff --git a/lib/features/invoicing/domain/catalog_import_logic.dart b/lib/features/invoicing/domain/catalog_import_logic.dart
+new file mode 100644
+index 0000000..8fbc577
+--- /dev/null
++++ b/lib/features/invoicing/domain/catalog_import_logic.dart
+@@ -0,0 +1,165 @@
++import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
++
++/// Las filas que el core acepta en una sola importacion.
++const int catalogImportMaxRows = 2000;
++
++/// El texto de la plantilla: encabezado y dos filas de ejemplo, con `;` (lo
++/// que Excel en español abre en columnas) y BOM para las tildes.
++String catalogImportTemplate() =>
++    '\uFEFF${[
++      'nombre;seccion;iva;codigo',
++      'Zapato deportivo Nike B1;Calzado;16;NK-B1',
++      'Harina de maíz precocida 1 kg;Víveres;E;',
++    ].join('\r\n')}';
++
++/// La alicuota que escribe [text] (`16`, `8`, `31`, `E`, con o sin `%`), o
++/// `null` si no es ninguna.
++VatRate? importVatOf(String text) {
++  final key = foldText(text).replaceAll(RegExp(r'[%\s]'), '');
++  return switch (key) {
++    '16' => VatRate.general,
++    '8' => VatRate.reduced,
++    '31' => VatRate.additional,
++    'e' => VatRate.exempt,
++    _ => null,
++  };
++}
++
++/// Lo que esta mal en [row]; vacio si esta bien.
++List<String> catalogImportProblems(CatalogImportRow row) {
++  final problems = <String>[];
++  final name = row.name.trim();
++  if (name.length < 2) {
++    problems.add('Falta el nombre');
++  } else if (name.length > 120) {
++    problems.add('El nombre pasa de 120 caracteres');
++  }
++  if (row.vat.trim().isEmpty) {
++    problems.add('Falta el IVA');
++  } else if (importVatOf(row.vat) == null) {
++    problems.add('IVA desconocido: ${row.vat.trim()}');
++  }
++  if (row.code.trim().length > 40) {
++    problems.add('El código pasa de 40 caracteres');
++  }
++  return problems;
++}
++
++List<String> _cells(String line, String delimiter) {
++  final cells = <String>[];
++  final cell = StringBuffer();
++  var quoted = false;
++  for (var i = 0; i < line.length; i++) {
++    final char = line[i];
++    if (char == '"') {
++      if (quoted && i + 1 < line.length && line[i + 1] == '"') {
++        cell.write('"');
++        i++;
++      } else {
++        quoted = !quoted;
++      }
++    } else if (char == delimiter && !quoted) {
++      cells.add(cell.toString());
++      cell.clear();
++    } else {
++      cell.write(char);
++    }
++  }
++  cells.add(cell.toString());
++  return [for (final c in cells) c.trim()];
++}
++
++/// Las filas del CSV [text], o `null` si no tiene encabezado con la columna
++/// `nombre`.
++///
++/// El separador es `;` o `,` (el que mas se repita en el encabezado). Las
++/// columnas se buscan por nombre —`nombre`, `seccion`, `iva`, `codigo`— sin
++/// tildes ni mayusculas, en cualquier orden; las que faltan quedan vacias.
++List<CatalogImportRow>? parseCatalogCsv(String text) {
++  final lines = text
++      .replaceFirst('\uFEFF', '')
++      .replaceAll('\r\n', '\n')
++      .replaceAll('\r', '\n')
++      .split('\n');
++  final headerAt = lines.indexWhere((l) => l.trim().isNotEmpty);
++  if (headerAt < 0) return null;
++  final header = lines[headerAt];
++  final delimiter =
++      ';'.allMatches(header).length >= ','.allMatches(header).length
++      ? ';'
++      : ',';
++  final names = [for (final c in _cells(header, delimiter)) foldText(c)];
++  final nameAt = names.indexOf('nombre');
++  if (nameAt < 0) return null;
++  final sectionAt = names.indexOf('seccion');
++  final vatAt = names.indexOf('iva');
++  final codeAt = names.indexOf('codigo');
++  final rows = <CatalogImportRow>[];
++  for (var i = headerAt + 1; i < lines.length; i++) {
++    if (lines[i].trim().isEmpty) continue;
++    final cells = _cells(lines[i], delimiter);
++    String at(int index) =>
++        index >= 0 && index < cells.length ? cells[index] : '';
++    rows.add(
++      CatalogImportRow(
++        row: i + 1,
++        name: at(nameAt),
++        section: at(sectionAt),
++        vat: at(vatAt),
++        code: at(codeAt),
++      ),
++    );
++  }
++  return rows;
++}
++
++/// Las filas de [rows] que ya estan en [catalog] (mismo nombre y misma
++/// seccion) o que repiten a otra anterior del archivo.
++List<CatalogImportRow> catalogImportDuplicates(
++  Catalog catalog,
++  List<CatalogImportRow> rows,
++) {
++  final seen = <String>{};
++  final duplicates = <CatalogImportRow>[];
++  for (final row in rows) {
++    final section = row.section.trim();
++    final name = foldText(row.name.trim());
++    final key = '${foldText(section)}\u0000$name';
++    var duplicate = !seen.add(key);
++    if (!duplicate) {
++      final sectionId = section.isEmpty
++          ? null
++          : sectionNamed(catalog, section)?.id;
++      // Una seccion que no existe es nueva: nada puede estar repetido en ella.
++      if (section.isEmpty || sectionId != null) {
++        duplicate = catalog.products.any(
++          (p) => p.sectionId == sectionId && foldText(p.name.trim()) == name,
++        );
++      }
++    }
++    if (duplicate) duplicates.add(row);
++  }
++  return duplicates;
++}
++
++/// El cuerpo de `POST /api/invoicing/catalog/import`.
++Map<String, dynamic> catalogImportBody(
++  List<CatalogImportRow> rows,
++  CatalogImportMode mode,
++) => {
++  'filas': [
++    for (final row in rows)
++      {
++        'fila': row.row,
++        'nombre': row.name.trim(),
++        'seccion': row.section.trim(),
++        'alicuota': importVatOf(row.vat)!.code,
++        if (row.code.trim().isNotEmpty) 'codigo': row.code.trim(),
++      },
++  ],
++  'duplicados': mode.code,
++};
+diff --git a/lib/features/invoicing/domain/catalog_repository.dart b/lib/features/invoicing/domain/catalog_repository.dart
+index cd2886e..1a650cb 100644
+--- a/lib/features/invoicing/domain/catalog_repository.dart
++++ b/lib/features/invoicing/domain/catalog_repository.dart
+@@ -1,5 +1,6 @@
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
+ 
+ /// Mi catalogo contra el core (`/api/invoicing/catalog/**` del gateway).
+ ///
+@@ -43,6 +44,16 @@ abstract interface class CatalogRepository {
+   /// Elimina el combo [id].
+   Future<Result<void>> deleteCombo(String id);
+ 
++  /// Importa [rows] (a lo mas 2.000) de una sola vez
++  /// (`POST /api/invoicing/catalog/import`). Las secciones que no existen se
++  /// crean; con [mode] se decide que pasa con los productos que ya estan. Si
++  /// el core rechaza alguna fila (422 `IMPORTACION_INVALIDA`) no importa
++  /// nada y el fallo trae en `cause` un `CatalogImportRejected`.
++  Future<Result<CatalogImportResult>> importProducts(
++    List<CatalogImportRow> rows,
++    CatalogImportMode mode,
++  );
++
+   /// Suma un uso a lo que salio del catalogo en una factura recien emitida
+   /// (`POST /api/invoicing/catalog/usage`). Ids ajenos o inexistentes se
+   /// ignoran en el core.
+diff --git a/lib/features/invoicing/domain/entities/catalog_import.dart b/lib/features/invoicing/domain/entities/catalog_import.dart
+new file mode 100644
+index 0000000..b567e47
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/catalog_import.dart
+@@ -0,0 +1,111 @@
++// Los campos son todos final. No se usa @immutable porque domain es Dart
++// puro y package:meta no es dependencia directa del proyecto.
++// ignore_for_file: avoid_equals_and_hash_code_on_mutable_classes
++
++/// Que hacer con un producto del archivo que ya esta en el catalogo (mismo
++/// nombre y misma seccion).
++enum CatalogImportMode {
++  /// Cambiarle el IVA y el codigo por los del archivo.
++  update('ACTUALIZAR'),
++
++  /// Agregarlo como uno nuevo: queda repetido en la misma seccion.
++  add('AGREGAR');
++
++  const CatalogImportMode(this.code);
++
++  /// El codigo del core.
++  final String code;
++}
++
++/// Una fila del archivo de importacion, tal como se leyo: texto sin
++/// interpretar. [row] es el numero de fila del archivo (la 1 es el
++/// encabezado).
++class CatalogImportRow {
++  /// Crea la fila.
++  const CatalogImportRow({
++    required this.row,
++    required this.name,
++    required this.section,
++    required this.vat,
++    required this.code,
++    this.omitted = false,
++  });
++
++  /// El numero de fila en el archivo.
++  final int row;
++
++  /// Nombre del producto.
++  final String name;
++
++  /// Nombre de la seccion (vacio: «Sin sección»).
++  final String section;
++
++  /// El IVA como se escribio: `16`, `8`, `31` o `E`.
++  final String vat;
++
++  /// El codigo del producto, o vacio.
++  final String code;
++
++  /// Si el usuario la dejo fuera de la importacion.
++  final bool omitted;
++
++  /// Esta fila, con [omitted] cambiado.
++  CatalogImportRow copyWith({bool? omitted}) => CatalogImportRow(
++    row: row,
++    name: name,
++    section: section,
++    vat: vat,
++    code: code,
++    omitted: omitted ?? this.omitted,
++  );
++
++  @override
++  bool operator ==(Object other) =>
++      other is CatalogImportRow &&
++      other.row == row &&
++      other.name == name &&
++      other.section == section &&
++      other.vat == vat &&
++      other.code == code &&
++      other.omitted == omitted;
++
++  @override
++  int get hashCode => Object.hash(row, name, section, vat, code, omitted);
++}
++
++/// Lo que el core dice que paso con la importacion.
++class CatalogImportResult {
++  /// Crea el resultado.
++  const CatalogImportResult({required this.created, required this.updated});
++
++  /// Cuantos productos nuevos quedaron.
++  final int created;
++
++  /// Cuantos existentes se actualizaron.
++  final int updated;
++
++  /// Cuantos productos se tocaron en total.
++  int get total => created + updated;
++}
++
++/// Un problema que el core encontro en una fila (`IMPORTACION_INVALIDA`).
++class CatalogImportProblem {
++  /// Crea el problema.
++  const CatalogImportProblem({required this.row, required this.message});
++
++  /// La fila del archivo.
++  final int row;
++
++  /// Lo que esta mal, en palabras del core.
++  final String message;
++}
++
++/// La causa de un fallo `IMPORTACION_INVALIDA`: las filas que el core
++/// rechazo. No se importo nada.
++class CatalogImportRejected {
++  /// Crea la causa.
++  const CatalogImportRejected(this.problems);
++
++  /// Las filas con su problema.
++  final List<CatalogImportProblem> problems;
++}
+diff --git a/lib/features/invoicing/presentation/catalog_notifier.dart b/lib/features/invoicing/presentation/catalog_notifier.dart
+index e93731a..5750e1d 100644
+--- a/lib/features/invoicing/presentation/catalog_notifier.dart
++++ b/lib/features/invoicing/presentation/catalog_notifier.dart
+@@ -5,6 +5,7 @@ import 'package:seniat/core/profile/session_taxpayer.dart';
+ import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
+ import 'package:seniat/features/invoicing/domain/catalog_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
+ 
+@@ -128,6 +129,13 @@ class CatalogNotifier extends _$CatalogNotifier {
+   Future<Result<void>> deleteCombo(String id) =>
+       _write(() => _repository.deleteCombo(id));
+ 
++  /// Importa [rows] y recarga el catalogo. Con `IMPORTACION_INVALIDA` no se
++  /// importa nada (ver `CatalogRepository.importProducts`).
++  Future<Result<CatalogImportResult>> importProducts(
++    List<CatalogImportRow> rows,
++    CatalogImportMode mode,
++  ) => _write(() => _repository.importProducts(rows, mode));
++
+   /// Avisa al core lo que se uso en una factura recien emitida. Nunca falla
+   /// hacia afuera: los usos solo ordenan sugerencias, asi que un error se
+   /// ignora y la emision sigue como si nada.
+diff --git a/lib/features/invoicing/presentation/screens/catalog_import_screen.dart b/lib/features/invoicing/presentation/screens/catalog_import_screen.dart
+new file mode 100644
+index 0000000..155d9f9
+--- /dev/null
++++ b/lib/features/invoicing/presentation/screens/catalog_import_screen.dart
+@@ -0,0 +1,431 @@
++import 'dart:async';
++import 'dart:convert';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/device/file_picker_service.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/app_icon.dart';
++import 'package:seniat/core/widgets/app_toast.dart';
++import 'package:seniat/core/widgets/bottom_action_bar.dart';
++import 'package:seniat/core/widgets/detail_header.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/catalog_import_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
++import 'package:seniat/features/invoicing/presentation/catalog_notifier.dart';
++
++/// Importar mi catalogo desde un archivo CSV (en Excel: Archivo › Guardar
++/// como › CSV).
++///
++/// Tres pasos, como en la web: bajar la plantilla, elegir el archivo y revisar
++/// antes de importar. Cada fila se valida aqui (nombre, IVA, largo del codigo)
++/// y las que tienen observaciones se omiten o se corrigen en el archivo; las
++/// que ya estan en el catalogo piden decidir si se actualizan o se agregan
++/// repetidas. El core vuelve a validar todo y, si rechaza alguna fila, no
++/// importa nada.
++///
++/// Al terminar vuelve con `true` si se importo algo.
++class CatalogImportScreen extends ConsumerStatefulWidget {
++  /// Crea la pantalla.
++  const CatalogImportScreen({super.key});
++
++  @override
++  ConsumerState<CatalogImportScreen> createState() =>
++      _CatalogImportScreenState();
++}
++
++class _CatalogImportScreenState extends ConsumerState<CatalogImportScreen> {
++  String? _fileName;
++  List<CatalogImportRow> _rows = const [];
++  CatalogImportMode _mode = CatalogImportMode.update;
++  String? _fileError;
++  String? _importError;
++  List<CatalogImportProblem> _rejected = const [];
++  bool _busy = false;
++
++  Rect _originOf(BuildContext context) {
++    final box = context.findRenderObject();
++    if (box is! RenderBox || !box.hasSize) return Rect.zero;
++    return box.localToGlobal(Offset.zero) & box.size;
++  }
++
++  Future<void> _shareTemplate(BuildContext context) async {
++    final origin = _originOf(context);
++    try {
++      await ref
++          .read(fileShareServiceProvider)
++          .share(
++            bytes: utf8.encode(catalogImportTemplate()),
++            fileName: 'plantilla-catalogo.csv',
++            mimeType: 'text/csv',
++            origin: origin,
++          );
++    } on Object {
++      if (!mounted) return;
++      setState(
++        () => _fileError =
++            'No pudimos compartir la plantilla. Inténtalo de '
++            'nuevo.',
++      );
++    }
++  }
++
++  Future<void> _pick() async {
++    final PickedFile? file;
++    try {
++      file = await ref
++          .read(filePickerServiceProvider)
++          .pickFile(
++            extensions: const ['csv'],
++          );
++    } on Object {
++      if (!mounted) return;
++      setState(() => _fileError = 'No pudimos abrir el selector de archivos.');
++      return;
++    }
++    if (file == null || !mounted) return;
++    final text = utf8.decode(file.bytes, allowMalformed: true);
++    final rows = parseCatalogCsv(text);
++    setState(() {
++      if (rows == null || rows.isEmpty) {
++        _fileError =
++            'El archivo está vacío o le faltan las columnas de la plantilla.';
++        return;
++      }
++      _fileError = null;
++      _importError = null;
++      _rejected = const [];
++      _fileName = file!.name;
++      _rows = rows;
++    });
++  }
++
++  void _toggle(CatalogImportRow row) => setState(
++    () => _rows = [
++      for (final r in _rows)
++        if (r.row == row.row) r.copyWith(omitted: !r.omitted) else r,
++    ],
++  );
++
++  Future<void> _import(List<CatalogImportRow> rows) async {
++    setState(() {
++      _busy = true;
++      _importError = null;
++      _rejected = const [];
++    });
++    final result = await ref
++        .read(catalogProvider.notifier)
++        .importProducts(rows, _mode);
++    if (!mounted) return;
++    switch (result) {
++      case Success(:final value):
++        showAppToast(
++          context,
++          'Importaste ${_products(value.total)}',
++          text: value.updated > 0
++              ? '${value.created} nuevos y ${value.updated} actualizados.'
++              : null,
++        );
++        Navigator.of(context).pop(true);
++      case Error(:final failure):
++        setState(() {
++          _busy = false;
++          _importError = failure.message;
++          _rejected = switch (failure.cause) {
++            CatalogImportRejected(:final problems) => problems,
++            _ => const [],
++          };
++        });
++    }
++  }
++
++  static String _products(int count) =>
++      count == 1 ? '1 producto' : '$count productos';
++
++  @override
++  Widget build(BuildContext context) {
++    final catalog = ref.watch(catalogProvider).value ?? Catalog.empty;
++    final included = [
++      for (final row in _rows)
++        if (!row.omitted) row,
++    ];
++    final invalid = [
++      for (final row in included)
++        if (catalogImportProblems(row).isNotEmpty) row,
++    ];
++    final valid = [
++      for (final row in included)
++        if (catalogImportProblems(row).isEmpty) row,
++    ];
++    final duplicates = catalogImportDuplicates(catalog, valid);
++    final tooMany = valid.length > catalogImportMaxRows;
++    final canImport = !_busy && invalid.isEmpty && valid.isNotEmpty && !tooMany;
++    return Scaffold(
++      backgroundColor: AppColors.surface,
++      body: Column(
++        children: [
++          DetailHeader.compact(
++            eyebrow: 'Mi catálogo',
++            title: 'Importar desde Excel',
++            onBack: () => Navigator.of(context).maybePop(),
++          ),
++          Expanded(
++            child: SafeArea(
++              top: false,
++              bottom: _rows.isEmpty,
++              child: ListView(
++                key: const Key('catalog_import_list'),
++                padding: const EdgeInsets.fromLTRB(
++                  AppSpacing.screenHorizontal,
++                  AppSpacing.lg,
++                  AppSpacing.screenHorizontal,
++                  AppSpacing.xl,
++                ),
++                children: [
++                  const Text(
++                    'Importar desde Excel',
++                    style: AppTypography.taskTitle,
++                  ),
++                  const SizedBox(height: AppSpacing.xxs),
++                  const Text(
++                    'La plantilla trae las columnas nombre, seccion, iva y '
++                    'codigo. En iva escribe 16, 8, 31 o E (exento). La llenas '
++                    'en Excel y la guardas como CSV.',
++                    style: AppTypography.tabSubtitle,
++                  ),
++                  const SizedBox(height: AppSpacing.lg),
++                  Builder(
++                    builder: (context) => AppButton.secondary(
++                      key: const Key('catalog_import_template'),
++                      label: 'Descargar plantilla',
++                      icon: LucideIcons.fileText,
++                      onPressed: () => unawaited(_shareTemplate(context)),
++                    ),
++                  ),
++                  const SizedBox(height: AppSpacing.sm),
++                  AppButton.primary(
++                    key: const Key('catalog_import_pick'),
++                    label: _rows.isEmpty
++                        ? 'Elegir mi archivo CSV'
++                        : 'Elegir otro archivo',
++                    icon: LucideIcons.upload,
++                    onPressed: _busy ? null : () => unawaited(_pick()),
++                  ),
++                  if (_fileError != null) ...[
++                    const SizedBox(height: AppSpacing.sm),
++                    InfoBanner.error(
++                      key: const Key('catalog_import_file_error'),
++                      message: _fileError,
++                    ),
++                  ],
++                  if (_rows.isNotEmpty) ...[
++                    const SizedBox(height: AppSpacing.lg),
++                    Text(
++                      '$_fileName · ${_rows.length} '
++                      '${_rows.length == 1 ? 'fila' : 'filas'}',
++                      key: const Key('catalog_import_summary'),
++                      style: AppTypography.cardTitle,
++                    ),
++                    const SizedBox(height: AppSpacing.xxs),
++                    const Text(
++                      'Las secciones nuevas se crean solas.',
++                      style: AppTypography.dataLabel,
++                    ),
++                    const SizedBox(height: AppSpacing.sm),
++                    for (final row in _rows) ...[
++                      _RowCard(row: row, onToggle: () => _toggle(row)),
++                      const SizedBox(height: AppSpacing.sm),
++                    ],
++                    if (invalid.isNotEmpty)
++                      const InfoBanner.warning(
++                        key: Key('catalog_import_invalid'),
++                        message:
++                            'Omite las filas con observaciones, o '
++                            'corrígelas en tu archivo y elígelo de nuevo.',
++                      ),
++                    if (duplicates.isNotEmpty && invalid.isEmpty) ...[
++                      Text(
++                        '${duplicates.length} '
++                        '${duplicates.length == 1 ? 'ya está' : 'ya están'} '
++                        'en tu catálogo (mismo nombre y sección)',
++                        key: const Key('catalog_import_duplicates'),
++                        style: AppTypography.cardTitle,
++                      ),
++                      const SizedBox(height: AppSpacing.xs),
++                      _ModeOption(
++                        keyName: 'update',
++                        label: 'Actualizar los existentes',
++                        detail:
++                            'Se cambian el IVA y el código por los del '
++                            'archivo.',
++                        selected: _mode == CatalogImportMode.update,
++                        onTap: () =>
++                            setState(() => _mode = CatalogImportMode.update),
++                      ),
++                      const SizedBox(height: AppSpacing.xs),
++                      _ModeOption(
++                        keyName: 'add',
++                        label: 'Agregar como nuevos',
++                        detail: 'Quedan repetidos en la misma sección.',
++                        selected: _mode == CatalogImportMode.add,
++                        onTap: () =>
++                            setState(() => _mode = CatalogImportMode.add),
++                      ),
++                    ],
++                    if (tooMany)
++                      const InfoBanner.warning(
++                        key: Key('catalog_import_too_many'),
++                        message:
++                            'Importa hasta 2.000 filas por archivo: '
++                            'divide el tuyo en partes.',
++                      ),
++                    if (_importError != null) ...[
++                      const SizedBox(height: AppSpacing.sm),
++                      InfoBanner.error(
++                        key: const Key('catalog_import_error'),
++                        message: _importError,
++                        child: _rejected.isEmpty
++                            ? null
++                            : Column(
++                                crossAxisAlignment: CrossAxisAlignment.start,
++                                children: [
++                                  for (final p in _rejected)
++                                    Text(
++                                      'Fila ${p.row}: ${p.message}',
++                                      style: AppTypography.dataLabel,
++                                    ),
++                                ],
++                              ),
++                      ),
++                    ],
++                  ],
++                ],
++              ),
++            ),
++          ),
++          if (_rows.isNotEmpty)
++            BottomActionBar(
++              children: [
++                AppButton.primary(
++                  key: const Key('catalog_import_confirm'),
++                  label: 'Importar ${_products(valid.length)}',
++                  icon: LucideIcons.check,
++                  isLoading: _busy,
++                  onPressed: canImport ? () => unawaited(_import(valid)) : null,
++                ),
++              ],
++            ),
++        ],
++      ),
++    );
++  }
++}
++
++class _RowCard extends StatelessWidget {
++  const _RowCard({required this.row, required this.onToggle});
++
++  final CatalogImportRow row;
++  final VoidCallback onToggle;
++
++  @override
++  Widget build(BuildContext context) {
++    final problems = catalogImportProblems(row);
++    final vat = importVatOf(row.vat);
++    final detail = [
++      if (row.section.trim().isNotEmpty) row.section.trim(),
++      if (vat != null) 'IVA ${vat.label}',
++      if (row.code.trim().isNotEmpty) row.code.trim(),
++    ].join(' · ');
++    return Opacity(
++      opacity: row.omitted ? 0.5 : 1,
++      child: AppCard(
++        key: Key('catalog_import_row_${row.row}'),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.start,
++          spacing: AppSpacing.xxs,
++          children: [
++            Text(
++              'Fila ${row.row}',
++              style: AppTypography.dataLabel,
++            ),
++            Text(
++              row.name.trim().isEmpty ? '(sin nombre)' : row.name.trim(),
++              style: AppTypography.cardTitle,
++            ),
++            if (detail.isNotEmpty) Text(detail, style: AppTypography.dataLabel),
++            if (problems.isNotEmpty && !row.omitted)
++              Text(
++                problems.join(' · '),
++                key: Key('catalog_import_problem_${row.row}'),
++                style: AppTypography.dataLabel.copyWith(color: AppColors.error),
++              ),
++            Align(
++              alignment: Alignment.centerRight,
++              child: AppButton.ghost(
++                key: Key('catalog_import_toggle_${row.row}'),
++                label: row.omitted ? 'Incluir' : 'Omitir',
++                size: AppButtonSize.sm,
++                onPressed: onToggle,
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _ModeOption extends StatelessWidget {
++  const _ModeOption({
++    required this.keyName,
++    required this.label,
++    required this.detail,
++    required this.selected,
++    required this.onTap,
++  });
++
++  final String keyName;
++  final String label;
++  final String detail;
++  final bool selected;
++  final VoidCallback onTap;
++
++  @override
++  Widget build(BuildContext context) => Semantics(
++    button: true,
++    selected: selected,
++    label: label,
++    child: AppCard(
++      key: Key('catalog_import_mode_$keyName'),
++      onTap: onTap,
++      showBorder: true,
++      child: Row(
++        spacing: AppSpacing.sm,
++        children: [
++          AppIcon(
++            selected ? LucideIcons.check : LucideIcons.circle,
++            size: 20,
++            color: selected ? AppColors.brand700 : AppColors.neutral500,
++          ),
++          Expanded(
++            child: Column(
++              crossAxisAlignment: CrossAxisAlignment.start,
++              children: [
++                Text(label, style: AppTypography.cardTitle),
++                Text(detail, style: AppTypography.dataLabel),
++              ],
++            ),
++          ),
++        ],
++      ),
++    ),
++  );
++}
+diff --git a/lib/features/invoicing/presentation/screens/catalog_screen.dart b/lib/features/invoicing/presentation/screens/catalog_screen.dart
+index 230657c..fafa7ef 100644
+--- a/lib/features/invoicing/presentation/screens/catalog_screen.dart
++++ b/lib/features/invoicing/presentation/screens/catalog_screen.dart
+@@ -27,6 +27,7 @@ import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
+ import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/catalog_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/catalog_import_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/catalog_combo_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/catalog_product_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/document_search_field.dart';
+@@ -195,6 +196,12 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
+     if ((saved ?? false) && mounted) showAppToast(context, 'Sección guardada');
+   }
+ 
++  Future<void> _importFromFile() async {
++    await Navigator.of(context).push<bool>(
++      MaterialPageRoute(builder: (_) => const CatalogImportScreen()),
++    );
++  }
++
+   Future<void> _moreActions(Catalog catalog) async {
+     final section = catalog.sections.where((s) => s.id == _filter).firstOrNull;
+     final action = await showAppBottomSheet<String>(
+@@ -214,6 +221,7 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
+             spacing: AppSpacing.sm,
+             children: [
+               option('combo', 'Nuevo combo', LucideIcons.layoutGrid),
++              option('import', 'Importar desde Excel', LucideIcons.upload),
+               option('section', 'Nueva sección', LucideIcons.folderOpen),
+               if (section != null) ...[
+                 option('rename', 'Renombrar esta sección', LucideIcons.pencil),
+@@ -228,6 +236,8 @@ class _CatalogScreenState extends ConsumerState<CatalogScreen> {
+     switch (action) {
+       case 'combo':
+         await _editCombo();
++      case 'import':
++        await _importFromFile();
+       case 'section':
+         await _nameSection();
+       case 'rename' when section != null:
+diff --git a/pubspec.lock b/pubspec.lock
+index 464b279..bef3643 100644
+--- a/pubspec.lock
++++ b/pubspec.lock
+@@ -33,6 +33,14 @@ packages:
+       url: "https://pub.dev"
+     source: hosted
+     version: "0.3.0"
++  android_file_picker:
++    dependency: transitive
++    description:
++      name: android_file_picker
++      sha256: f7f2815a7da15596137b59ab398475d03d3f85f498b505432dce09fce0a942da
++      url: "https://pub.dev"
++    source: hosted
++    version: "2.4.1"
+   apacuana_flutter:
+     dependency: "direct main"
+     description:
+@@ -313,6 +321,14 @@ packages:
+       url: "https://pub.dev"
+     source: hosted
+     version: "3.1.3"
++  dbus:
++    dependency: transitive
++    description:
++      name: dbus
++      sha256: fe6b46eae35441227e9e750656d06a4f40c230fe96e4390da7d7ebc69a60f0b3
++      url: "https://pub.dev"
++    source: hosted
++    version: "0.8.1"
+   device_info_plus:
+     dependency: "direct main"
+     description:
+@@ -392,6 +408,46 @@ packages:
+       url: "https://pub.dev"
+     source: hosted
+     version: "7.0.1"
++  file_picker:
++    dependency: "direct main"
++    description:
++      name: file_picker
++      sha256: "97854995ab7735490bb57036332a65f035810141d370676ddec816fd361b2e38"
++      url: "https://pub.dev"
++    source: hosted
++    version: "13.6.3"
++  file_picker_darwin:
++    dependency: transitive
++    description:
++      name: file_picker_darwin
++      sha256: aaba39cfab1d393faeb2ab1dd7acbf5e7e0ec72d5dda536fced126a3a34a4e18
++      url: "https://pub.dev"
++    source: hosted
++    version: "2.7.1"
++  file_picker_linux:
++    dependency: transitive
++    description:
++      name: file_picker_linux
++      sha256: bb50ad23ba926b90b572705a7d13e1db4d84261e841d09d72218a749b292b678
++      url: "https://pub.dev"
++    source: hosted
++    version: "2.1.0"
++  file_picker_platform_interface:
++    dependency: transitive
++    description:
++      name: file_picker_platform_interface
++      sha256: "9d94eb4c82bb1cc49a986fe8c463f320c65b429c0b47caa1d3e857645babb8d4"
++      url: "https://pub.dev"
++    source: hosted
++    version: "4.5.0"
++  file_picker_web:
++    dependency: transitive
++    description:
++      name: file_picker_web
++      sha256: "8a1ed3d12401f10ec42a91a568b30207e7937a5a116956b83ba9301344c6da59"
++      url: "https://pub.dev"
++    source: hosted
++    version: "4.4.0"
+   file_selector_linux:
+     dependency: transitive
+     description:
+@@ -1841,6 +1897,14 @@ packages:
+       url: "https://pub.dev"
+     source: hosted
+     version: "3.0.3"
++  windows_file_picker:
++    dependency: transitive
++    description:
++      name: windows_file_picker
++      sha256: b71e85917b0ec2bae23c2c08336c22384590231e6572cc61b6e1060eff66c892
++      url: "https://pub.dev"
++    source: hosted
++    version: "2.2.0"
+   xdg_directories:
+     dependency: transitive
+     description:
+diff --git a/pubspec.yaml b/pubspec.yaml
+index bc65d2a..3d18846 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -29,6 +29,9 @@ dependencies:
+   # activas y aviso de dispositivo nuevo). Aprobado por Ezequiel el 2026-11-26.
+   device_info_plus: ^13.3.0
+   dio: ^5.11.0
++  # Elegir el archivo .csv del catalogo en el telefono (importar mi catalogo).
++  # Aprobado por Pedro el 2026-12-19.
++  file_picker: ^13.6.3
+   # Push notifications (FCM en Android, APNs via FCM en iOS). La configuracion
+   # de cada flavor la leen del archivo nativo de su proyecto Firebase
+   # (google-services.json / GoogleService-Info.plist), no de Dart. Ambos traen
+diff --git a/test/features/invoicing/catalog_import_test.dart b/test/features/invoicing/catalog_import_test.dart
+new file mode 100644
+index 0000000..49daadc
+--- /dev/null
++++ b/test/features/invoicing/catalog_import_test.dart
+@@ -0,0 +1,483 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/device/file_picker_service.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/features/invoicing/data/catalog_repository_impl.dart';
++import 'package:seniat/features/invoicing/domain/catalog_import_logic.dart';
++import 'package:seniat/features/invoicing/domain/catalog_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/catalog_import.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/catalog_import_screen.dart';
++
++import 'book_test_support.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++class _MockRepository extends Mock implements CatalogRepository {}
++
++class _FakePicker implements FilePickerService {
++  _FakePicker(this.file);
++
++  PickedFile? file;
++  List<String>? asked;
++
++  @override
++  Future<PickedFile?> pickFile({required List<String> extensions}) async {
++    asked = extensions;
++    return file;
++  }
++}
++
++PickedFile _csv(String text, [String name = 'catalogo.csv']) =>
++    PickedFile(bytes: Uint8List.fromList(utf8.encode(text)), name: name);
++
++const _catalog = Catalog(
++  sections: [CatalogSection(id: 's1', name: 'Víveres', order: 1)],
++  products: [
++    CatalogProduct(
++      id: 'p1',
++      name: 'Café molido 500 g',
++      vat: VatRate.exempt,
++      uses: 0,
++      sectionId: 's1',
++    ),
++  ],
++  combos: [],
++);
++
++void main() {
++  setUpAll(() {
++    registerFallbackValue(CatalogImportMode.update);
++    registerFallbackValue(<CatalogImportRow>[]);
++  });
++
++  group('parseCatalogCsv', () {
++    test('lee el encabezado, el separador y quita el BOM', () {
++      final rows = parseCatalogCsv(
++        '\uFEFFnombre;seccion;iva;codigo\r\n'
++        'Zapato;Calzado;16;NK-B1\r\n'
++        '\r\n'
++        'Harina;Víveres;E;\r\n',
++      )!;
++
++      expect(rows, hasLength(2));
++      expect(rows.first.row, 2);
++      expect(rows.first.name, 'Zapato');
++      expect(rows.first.code, 'NK-B1');
++      expect(rows.last.row, 4);
++      expect(rows.last.vat, 'E');
++      expect(rows.last.code, isEmpty);
++    });
++
++    test('con comas, comillas y columnas en otro orden', () {
++      final rows = parseCatalogCsv(
++        'IVA,Nombre,Código,Sección\n'
++        '16,"Cable, 2 m",C-1,Ferretería\n'
++        '8,"Tornillo ""M4""",,\n',
++      )!;
++
++      expect(rows.first.name, 'Cable, 2 m');
++      expect(rows.first.section, 'Ferretería');
++      expect(rows.last.name, 'Tornillo "M4"');
++      expect(rows.last.vat, '8');
++    });
++
++    test('sin la columna nombre o vacio responde null', () {
++      expect(parseCatalogCsv('producto;iva\nA;16'), isNull);
++      expect(parseCatalogCsv('  \n \n'), isNull);
++    });
++
++    test('la plantilla se lee a si misma', () {
++      final rows = parseCatalogCsv(catalogImportTemplate())!;
++
++      expect(rows, hasLength(2));
++      expect(rows.every((r) => catalogImportProblems(r).isEmpty), isTrue);
++    });
++  });
++
++  group('catalogImportProblems', () {
++    CatalogImportRow row({
++      String name = 'Zapato',
++      String vat = '16',
++      String code = '',
++    }) => CatalogImportRow(
++      row: 2,
++      name: name,
++      section: '',
++      vat: vat,
++      code: code,
++    );
++
++    test('una fila buena no tiene problemas', () {
++      expect(catalogImportProblems(row()), isEmpty);
++      expect(catalogImportProblems(row(vat: ' 8 % ')), isEmpty);
++      expect(catalogImportProblems(row(vat: 'e')), isEmpty);
++    });
++
++    test('nombre, IVA y codigo', () {
++      expect(catalogImportProblems(row(name: ' ')), ['Falta el nombre']);
++      expect(
++        catalogImportProblems(row(name: 'x' * 121)),
++        ['El nombre pasa de 120 caracteres'],
++      );
++      expect(catalogImportProblems(row(vat: '')), ['Falta el IVA']);
++      expect(catalogImportProblems(row(vat: '12')), ['IVA desconocido: 12']);
++      expect(
++        catalogImportProblems(row(code: 'c' * 41)),
++        ['El código pasa de 40 caracteres'],
++      );
++    });
++
++    test('el IVA se traduce a la alicuota del core', () {
++      expect(importVatOf('16'), VatRate.general);
++      expect(importVatOf('31'), VatRate.additional);
++      expect(importVatOf('E'), VatRate.exempt);
++      expect(importVatOf('9'), isNull);
++    });
++  });
++
++  group('catalogImportDuplicates', () {
++    CatalogImportRow row(int n, String name, String section) =>
++        CatalogImportRow(
++          row: n,
++          name: name,
++          section: section,
++          vat: '16',
++          code: '',
++        );
++
++    test('repetidos del catalogo y del propio archivo', () {
++      final duplicates = catalogImportDuplicates(_catalog, [
++        row(2, 'CAFÉ molido 500 g', 'víveres'),
++        row(3, 'Café molido 500 g', 'Otra'),
++        row(4, 'Cable', 'Ferretería'),
++        row(5, 'cable', 'ferreteria'),
++      ]);
++
++      expect([for (final d in duplicates) d.row], [2, 5]);
++    });
++  });
++
++  test('catalogImportBody manda alicuota del core y omite el codigo vacio', () {
++    final body = catalogImportBody(const [
++      CatalogImportRow(
++        row: 2,
++        name: ' Zapato ',
++        section: 'Calzado',
++        vat: '31',
++        code: ' NK ',
++      ),
++      CatalogImportRow(row: 3, name: 'Harina', section: '', vat: 'E', code: ''),
++    ], CatalogImportMode.add);
++
++    expect(body, {
++      'filas': [
++        {
++          'fila': 2,
++          'nombre': 'Zapato',
++          'seccion': 'Calzado',
++          'alicuota': 'A',
++          'codigo': 'NK',
++        },
++        {'fila': 3, 'nombre': 'Harina', 'seccion': '', 'alicuota': 'E'},
++      ],
++      'duplicados': 'AGREGAR',
++    });
++  });
++
++  group('CatalogRepositoryImpl.importProducts', () {
++    late _MockDio dio;
++    late CatalogRepositoryImpl repository;
++    const rows = [
++      CatalogImportRow(
++        row: 2,
++        name: 'Zapato',
++        section: '',
++        vat: '16',
++        code: '',
++      ),
++    ];
++
++    setUp(() {
++      dio = _MockDio();
++      repository = CatalogRepositoryImpl(dio);
++    });
++
++    test('manda las filas y lee creados y actualizados', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          '/api/invoicing/catalog/import',
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer(
++        (_) async => Response(
++          data: {'creados': 3, 'actualizados': 1},
++          statusCode: 200,
++          requestOptions: RequestOptions(path: '/x'),
++        ),
++      );
++
++      final result = await repository.importProducts(
++        rows,
++        CatalogImportMode.update,
++      );
++
++      final value = (result as Success<CatalogImportResult>).value;
++      expect((value.created, value.updated, value.total), (3, 1, 4));
++      final data =
++          verify(
++                () => dio.post<Map<String, dynamic>>(
++                  '/api/invoicing/catalog/import',
++                  data: captureAny(named: 'data'),
++                  options: any(named: 'options'),
++                ),
++              ).captured.single
++              as Map<String, dynamic>;
++      expect(data['duplicados'], 'ACTUALIZAR');
++    });
++
++    test('IMPORTACION_INVALIDA trae las filas rechazadas', () async {
++      final options = RequestOptions(path: '/x');
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(
++          statusCode: 422,
++          requestOptions: options,
++          data: {
++            'codigo': 'IMPORTACION_INVALIDA',
++            'detail': 'Hay filas con observaciones.',
++            'filas': [
++              {'fila': 4, 'problema': 'La alícuota debe ser G, R, A o E.'},
++            ],
++          },
++        ),
++      );
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          any(),
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await repository.importProducts(
++        rows,
++        CatalogImportMode.update,
++      );
++
++      final failure = (result as Error<CatalogImportResult>).failure;
++      final cause = failure.cause! as CatalogImportRejected;
++      expect(cause.problems.single.row, 4);
++      expect(cause.problems.single.message, contains('alícuota'));
++    });
++
++    test('vacio o con mas de 2.000 filas no sale a la red', () async {
++      final empty = await repository.importProducts(
++        const [],
++        CatalogImportMode.update,
++      );
++      final many = await repository.importProducts([
++        for (var i = 0; i < 2001; i++)
++          CatalogImportRow(
++            row: i + 2,
++            name: 'P$i',
++            section: '',
++            vat: '16',
++            code: '',
++          ),
++      ], CatalogImportMode.update);
++
++      expect(empty, isA<Error<CatalogImportResult>>());
++      expect(many, isA<Error<CatalogImportResult>>());
++      verifyNever(
++        () => dio.post<Map<String, dynamic>>(
++          any(),
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      );
++    });
++  });
++
++  group('CatalogImportScreen', () {
++    late _MockRepository repository;
++    late _FakePicker picker;
++    late FakeFileShare share;
++
++    Future<void> pump(WidgetTester tester) async {
++      tester.view.physicalSize = const Size(400, 3000);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.reset);
++      when(() => repository.catalog())
++          .thenAnswer((_) async => const Success(_catalog));
++      await tester.pumpWidget(
++        ProviderScope(
++          overrides: [
++            catalogRepositoryProvider.overrideWithValue(repository),
++            filePickerServiceProvider.overrideWithValue(picker),
++            fileShareServiceProvider.overrideWithValue(share),
++            invoicingAccountProvider.overrideWithValue(
++              const InvoicingAccount(taxId: 'J000000011', name: 'HORIZONTE'),
++            ),
++          ],
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: const CatalogImportScreen(),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    Future<void> tap(WidgetTester tester, String key) async {
++      await tester.ensureVisible(find.byKey(Key(key)));
++      await tester.tap(find.byKey(Key(key)));
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() {
++      repository = _MockRepository();
++      picker = _FakePicker(null);
++      share = FakeFileShare();
++    });
++
++    testWidgets('descarga la plantilla por la hoja de compartir', (
++      tester,
++    ) async {
++      await pump(tester);
++
++      await tap(tester, 'catalog_import_template');
++
++      expect(share.shared.single.fileName, 'plantilla-catalogo.csv');
++      expect(share.shared.single.mimeType, 'text/csv');
++    });
++
++    testWidgets('un archivo sin las columnas se explica', (tester) async {
++      picker.file = _csv('producto;iva\nA;16');
++      await pump(tester);
++
++      await tap(tester, 'catalog_import_pick');
++
++      expect(picker.asked, ['csv']);
++      expect(
++        find.byKey(const Key('catalog_import_file_error')),
++        findsOneWidget,
++      );
++      expect(find.byKey(const Key('catalog_import_confirm')), findsNothing);
++    });
++
++    testWidgets('revisa, omite lo malo e importa lo bueno', (tester) async {
++      picker.file = _csv(
++        'nombre;seccion;iva;codigo\n'
++        'Zapato;Calzado;16;NK-B1\n'
++        'Harina;Víveres;E;\n'
++        'Raro;;12;\n',
++      );
++      when(
++        () => repository.importProducts(any(), any()),
++      ).thenAnswer(
++        (_) async => const Success(
++          CatalogImportResult(created: 2, updated: 0),
++        ),
++      );
++      await pump(tester);
++      await tap(tester, 'catalog_import_pick');
++
++      expect(find.byKey(const Key('catalog_import_summary')), findsOneWidget);
++      expect(find.text('IVA desconocido: 12'), findsOneWidget);
++      expect(find.byKey(const Key('catalog_import_invalid')), findsOneWidget);
++      expect(
++        tester
++            .widget<AppButton>(find.byKey(const Key('catalog_import_confirm')))
++            .onPressed,
++        isNull,
++      );
++
++      await tap(tester, 'catalog_import_toggle_4');
++      expect(find.byKey(const Key('catalog_import_invalid')), findsNothing);
++      expect(find.text('Importar 2 productos'), findsOneWidget);
++
++      await tap(tester, 'catalog_import_confirm');
++
++      final sent = verify(
++        () => repository.importProducts(captureAny(), captureAny()),
++      ).captured;
++      expect(
++        [for (final r in sent[0] as List<CatalogImportRow>) r.row],
++        [2, 3],
++      );
++      expect(sent[1], CatalogImportMode.update);
++      await tester.pump(const Duration(seconds: 4));
++    });
++
++    testWidgets('ofrece actualizar o agregar los que ya estan', (tester) async {
++      picker.file = _csv(
++        'nombre;seccion;iva;codigo\nCafé molido 500 g;Víveres;8;\n',
++      );
++      when(
++        () => repository.importProducts(any(), any()),
++      ).thenAnswer(
++        (_) async => const Success(
++          CatalogImportResult(created: 1, updated: 0),
++        ),
++      );
++      await pump(tester);
++      await tap(tester, 'catalog_import_pick');
++
++      expect(
++        find.byKey(const Key('catalog_import_duplicates')),
++        findsOneWidget,
++      );
++
++      await tap(tester, 'catalog_import_mode_add');
++      await tap(tester, 'catalog_import_confirm');
++
++      expect(
++        verify(() => repository.importProducts(any(), captureAny()))
++            .captured
++            .single,
++        CatalogImportMode.add,
++      );
++      await tester.pump(const Duration(seconds: 4));
++    });
++
++    testWidgets('si el core rechaza filas las muestra y no sale', (
++      tester,
++    ) async {
++      picker.file = _csv('nombre;seccion;iva;codigo\nZapato;;16;\n');
++      when(() => repository.importProducts(any(), any())).thenAnswer(
++        (_) async => const Error(
++          ValidationFailure(
++            message: 'Hay filas con observaciones.',
++            cause: CatalogImportRejected([
++              CatalogImportProblem(row: 2, message: 'Nombre repetido.'),
++            ]),
++          ),
++        ),
++      );
++      await pump(tester);
++      await tap(tester, 'catalog_import_pick');
++      await tap(tester, 'catalog_import_confirm');
++
++      expect(find.byKey(const Key('catalog_import_error')), findsOneWidget);
++      expect(find.text('Fila 2: Nombre repetido.'), findsOneWidget);
++      expect(find.byKey(const Key('catalog_import_confirm')), findsOneWidget);
++    });
++  });
++}
+-- 
+2.56.1.windows.1
+

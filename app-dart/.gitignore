@@ -1,0 +1,96 @@
+# Miscellaneous
+*.class
+*.log
+*.pyc
+*.swp
+.DS_Store
+.atom/
+.build/
+.buildlog/
+.history
+.svn/
+.swiftpm/
+migrate_working_dir/
+
+# IntelliJ related
+*.iml
+*.ipr
+*.iws
+.idea/
+
+# The .vscode folder contains launch configuration and tasks you configure in
+# VS Code which you may wish to be included in version control, so this line
+# is commented out by default.
+#.vscode/
+
+# Flutter/Dart/Pub related
+**/doc/api/
+**/ios/Flutter/.last_build_id
+.dart_tool/
+.flutter-plugins-dependencies
+.pub-cache/
+.pub/
+/build/
+/coverage/
+
+# Symbolication related
+app.*.symbols
+
+# Obfuscation related
+app.*.map.json
+
+# Android Studio will place build artifacts here
+/android/app/debug
+/android/app/profile
+/android/app/release
+/android/build/
+
+# Widget Preview related
+.widget_preview/
+
+# ---------------------------------------------------------------------------
+# fvm: se versiona el pin (.fvmrc), nunca el cache del SDK (.fvm/).
+# ---------------------------------------------------------------------------
+.fvm/
+!.fvmrc
+
+# ---------------------------------------------------------------------------
+# Configuracion de flavors. Estos JSON alimentan --dart-define-from-file y pueden
+# contener URLs internas o datos que no van al repo. Solo se versiona el ejemplo.
+# ---------------------------------------------------------------------------
+config/*.json
+!config/dev.example.json
+
+# ---------------------------------------------------------------------------
+# Secretos y artefactos de firma: nunca al repositorio.
+# ---------------------------------------------------------------------------
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+android/key.properties
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
+ios/Flutter/flutter_export_environment.sh
+
+# Simbolos de deobfuscacion de release: se archivan fuera del repo, junto al build.
+build/symbols/
+
+# CocoaPods
+ios/Pods/
+ios/.symlinks/
+
+# Solo se versiona la entrada de release de Codex. El procedimiento compartido
+# vive en docs/releases.md; el resto de archivos locales de .agents/ se ignora.
+.agents/*
+!.agents/skills/
+.agents/skills/*
+!.agents/skills/release/
+.agents/skills/release/*
+!.agents/skills/release/SKILL.md
+
+# Imagenes que deja un test golden fallido
+test/failures/
+
+# Cache del CI de GitLab (SDK de Flutter, pub y Gradle). Ver .gitlab-ci.yml.
+/.ci/

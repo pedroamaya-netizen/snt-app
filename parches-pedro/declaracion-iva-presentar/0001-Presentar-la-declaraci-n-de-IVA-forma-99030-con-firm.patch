@@ -1,0 +1,1491 @@
+From 8794d0573e092db94c49224f09462abdc04c3e64 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 12:08:23 -0400
+Subject: [PATCH] =?UTF-8?q?Presentar=20la=20declaraci=C3=B3n=20de=20IVA=20?=
+ =?UTF-8?q?(forma=2099030)=20con=20firma,=20desde=20Libros?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Tarjeta debajo de la planilla: presentar (o sustituir) con la hoja de firma,
+estado y número de planilla. Lo fiscal lo decide el core; contrato propuesto:
+GET/POST /api/invoicing/declarations/vat, por acordar. Con 404 se oculta.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  25 +
+ .../invoicing/data/declarations_api.dart      | 102 ++++
+ .../data/dtos/vat_declaration_dto.dart        |  39 ++
+ .../domain/declarations_repository.dart       |  28 +
+ .../domain/entities/vat_declaration.dart      | 110 ++++
+ .../domain/vat_declaration_logic.dart         |  48 ++
+ .../presentation/declarations_notifier.dart   | 128 ++++
+ .../presentation/declarations_notifier.g.dart | 182 ++++++
+ .../screens/invoicing_books_screen.dart       |   3 +
+ .../presentation/widgets/forma99030_card.dart |   4 +-
+ .../widgets/vat_declaration_card.dart         | 125 ++++
+ .../invoicing/vat_declaration_test.dart       | 558 ++++++++++++++++++
+ 12 files changed, 1350 insertions(+), 2 deletions(-)
+ create mode 100644 lib/features/invoicing/data/declarations_api.dart
+ create mode 100644 lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+ create mode 100644 lib/features/invoicing/domain/declarations_repository.dart
+ create mode 100644 lib/features/invoicing/domain/entities/vat_declaration.dart
+ create mode 100644 lib/features/invoicing/domain/vat_declaration_logic.dart
+ create mode 100644 lib/features/invoicing/presentation/declarations_notifier.dart
+ create mode 100644 lib/features/invoicing/presentation/declarations_notifier.g.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/vat_declaration_card.dart
+ create mode 100644 test/features/invoicing/vat_declaration_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 6faade1..69e419c 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2334,3 +2334,28 @@ desde la app (eso es C2).
+ - Archivos: `domain/entities/forma99030.dart`, `domain/forma99030_layout.dart`, `data/dtos/forma99030_dto.dart`,
+   `presentation/widgets/forma99030_card.dart`. Pruebas: `forma99030_test.dart` (forma, DTO, API, tarjeta) y el
+   grupo «planilla de la forma 99030» de `books_screen_test.dart`.
++
++## Presentar la declaración de IVA (C2, 19/12/2026)
++
++Debajo de la planilla, `VatDeclarationCard` deja **presentar la declaración del mes**: «Presentar la declaración»
++abre la hoja de firma compartida (`SignSheet`: huella o clave, como la retención) con el mes, el tipo y el total a
++pagar, y al firmar muestra el estado, el número de planilla y la fecha. Si el core lo permite, ofrece «Presentar una
++sustitutiva». **La app no decide nada fiscal**: si el mes se puede presentar o sustituir, y por qué no, lo dice el
++core. Lo de pagarla (planilla, banco) no se toca: sigue en «Pagar por internet».
++
++- **Lo que se firma** (`vatDeclarationSigningIntent`): `DECLARACION_IVA`, `forma=99030`, `periodo`, `monto` en
++  céntimos (el total que se vio), `sustitutiva` y la `llave` de idempotencia. Si los libros cambiaron mientras se
++  revisaba, el core rechaza con `MONTO_DESACTUALIZADO` en vez de presentar otra cifra.
++- Una llave por solicitud (monto y tipo): un reintento tras un fallo la reusa; otra cifra estrena otra.
++- **⚠ Contrato propuesto, por acordar con Guillermo y Teo** (`DeclarationPaths.vat`):
++  - `GET /api/invoicing/declarations/vat?periodo=AAAAMM` → `{ periodo, declaracion?, puedePresentar,
++    puedeSustituir, motivo? }`. Con 404 el core no lo tiene y la tarjeta se oculta.
++  - `POST` mismo path con `Idempotency-Key`: `{ periodo, montoAPagar (Bs.), sustitutiva, pin | firmaDispositivo }`
++    → `{ id, periodo, estado, montoAPagar, fechaPresentacion, numeroPlanilla?, sustitutiva }`. Estados:
++    `EN_PROCESO`, `PENDIENTE_PAGO`, `PAGADA`, `SIN_PAGO`, `ANULADA`. Códigos que la app explica:
++    `PERIODO_NO_TERMINADO`, `MONTO_DESACTUALIZADO`, `DECLARACION_YA_PRESENTADA`, `CERTIFICADO_REQUERIDO`
++    (más `PIN_INVALIDO` / `PIN_BLOQUEADO` como en las demás firmas).
++- Archivos: `domain/entities/vat_declaration.dart`, `domain/vat_declaration_logic.dart`,
++  `domain/declarations_repository.dart`, `data/declarations_api.dart`, `data/dtos/vat_declaration_dto.dart`,
++  `presentation/declarations_notifier.dart`, `presentation/widgets/vat_declaration_card.dart`. Pruebas:
++  `test/features/invoicing/vat_declaration_test.dart`.
+diff --git a/lib/features/invoicing/data/declarations_api.dart b/lib/features/invoicing/data/declarations_api.dart
+new file mode 100644
+index 0000000..ad8b78d
+--- /dev/null
++++ b/lib/features/invoicing/data/declarations_api.dart
+@@ -0,0 +1,102 @@
++import 'package:dio/dio.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
++import 'package:seniat/features/invoicing/data/facturador_failure.dart';
++import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++
++/// [DeclarationsRepository] contra el core, detras del api-gateway.
++///
++/// ⚠ **Propuesta, por acordar con el core.** Ni el core ni el gateway
++/// publican hoy estas rutas; estan en [DeclarationPaths] para cambiarlas en
++/// un solo lugar. Con 404 en la consulta la app oculta la presentacion.
++class DeclarationsApi implements DeclarationsRepository {
++  /// Crea el repositorio. El cliente ya trae la URL base y la sesion.
++  DeclarationsApi(this._dio);
++
++  final Dio _dio;
++
++  static final _validPeriod = RegExp(r'^\d{4}(0[1-9]|1[0-2])$');
++
++  static const _invalidPeriod = ValidationFailure(
++    message: 'El mes no es válido.',
++  );
++
++  @override
++  Future<Result<VatDeclarationState?>> vat(String period) async {
++    if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
++    final result = await _send<Map<String, dynamic>, VatDeclarationState?>(
++      () => _dio.get<Map<String, dynamic>>(
++        DeclarationPaths.vat,
++        queryParameters: {'periodo': period},
++      ),
++      (body) => VatDeclarationDto.state(body, period),
++    );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentVat({
++    required String period,
++    required int amountCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) {
++    if (!_validPeriod.hasMatch(period)) {
++      return Future.value(const Error(_invalidPeriod));
++    }
++    return _send<Map<String, dynamic>, VatDeclaration>(
++      () => _dio.post<Map<String, dynamic>>(
++        DeclarationPaths.vat,
++        data: {
++          'periodo': period,
++          'montoAPagar': amountCents / 100,
++          'sustitutiva': substitute,
++          ...switch (authorization) {
++            KeyAuthorization(:final key) => {'pin': key},
++            DeviceAuthorization(:final signature) => {
++              'firmaDispositivo': signature,
++            },
++          },
++        },
++        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
++      ),
++      VatDeclarationDto.declarationOf,
++      failureOf: facturadorSigningFailure,
++    );
++  }
++
++  Future<Result<T>> _send<B, T>(
++    Future<Response<B>> Function() request,
++    T Function(B body) parse, {
++    Failure Function(DioException e) failureOf = facturadorFailure,
++  }) async {
++    try {
++      final data = (await request()).data;
++      if (data == null) return const Error(UnknownFailure());
++      return Success(parse(data));
++    } on DioException catch (e) {
++      return Error(failureOf(e));
++    } on FormatException catch (e) {
++      return Error(UnknownFailure(cause: e));
++      // Un campo ausente o de otro tipo salta como TypeError al castear.
++      // ignore: avoid_catching_errors, el JSON malformado no es un bug nuestro
++    } on TypeError catch (e) {
++      return Error(UnknownFailure(cause: e));
++    }
++  }
++}
++
++/// Las rutas de las declaraciones. ⚠ Propuestas: a la derecha, la ruta que
++/// tendria el core-facturador.
++abstract final class DeclarationPaths {
++  /// `GET ?periodo=` (estado) y `POST` (presentar) →
++  /// `/api/v1/me/declaraciones/iva`.
++  static const vat = '/api/invoicing/declarations/vat';
++}
+diff --git a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+new file mode 100644
+index 0000000..bead922
+--- /dev/null
++++ b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+@@ -0,0 +1,39 @@
++import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++
++/// Mapeo de las respuestas de declaraciones de IVA del core a las entidades.
++/// Se escribe a mano, como los demas DTO de listas y mapas.
++abstract final class VatDeclarationDto {
++  /// `GET`: `{ periodo, declaracion?, puedePresentar, puedeSustituir,
++  /// motivo? }`.
++  static VatDeclarationState state(Map<String, dynamic> json, String period) {
++    final declaration = json['declaracion'];
++    return VatDeclarationState(
++      period: period,
++      declaration: declaration is Map<String, dynamic>
++          ? declarationOf(declaration)
++          : null,
++      canPresent: json['puedePresentar'] == true,
++      canSubstitute: json['puedeSustituir'] == true,
++      reason: json['motivo'] as String?,
++    );
++  }
++
++  /// Una declaracion: `{ id, periodo, estado, montoAPagar, fechaPresentacion,
++  /// numeroPlanilla?, sustitutiva? }`. Un estado desconocido es un
++  /// `FormatException`: sin el no se sabe si falta pagar.
++  static VatDeclaration declarationOf(Map<String, dynamic> json) {
++    final code = json['estado']! as String;
++    return VatDeclaration(
++      id: json['id']! as String,
++      period: json['periodo']! as String,
++      status:
++          VatDeclarationStatus.fromCode(code) ??
++          (throw FormatException('estado desconocido: $code')),
++      amountCents: centsOf(json['montoAPagar']),
++      submittedAt: DateTime.parse(json['fechaPresentacion']! as String),
++      formNumber: json['numeroPlanilla'] as String?,
++      isSubstitute: json['sustitutiva'] == true,
++    );
++  }
++}
+diff --git a/lib/features/invoicing/domain/declarations_repository.dart b/lib/features/invoicing/domain/declarations_repository.dart
+new file mode 100644
+index 0000000..987eccf
+--- /dev/null
++++ b/lib/features/invoicing/domain/declarations_repository.dart
+@@ -0,0 +1,28 @@
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++
++/// Declaraciones del contribuyente de la sesion (el RIF sale del token).
++///
++/// Nunca lanza: todo fallo vuelve como `Error(Failure)` con el `detail` y el
++/// `codigo` del core.
++abstract interface class DeclarationsRepository {
++  /// Lo que el core dice de la declaracion de IVA del mes [period]
++  /// (`AAAAMM`). `null` si el core todavia no publica este servicio: la app
++  /// oculta la presentacion.
++  Future<Result<VatDeclarationState?>> vat(String period);
++
++  /// Presenta la declaracion de IVA de [period] con el total a pagar
++  /// [amountCents] que el contribuyente vio y firmo. Con [substitute] es una
++  /// sustitutiva de la vigente. [authorization] es la firma del telefono
++  /// sobre `vatDeclarationSigningIntent` o la clave del certificado.
++  /// [idempotencyKey] va en `Idempotency-Key`: un reintento con la misma
++  /// devuelve la misma declaracion.
++  Future<Result<VatDeclaration>> presentVat({
++    required String period,
++    required int amountCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  });
++}
+diff --git a/lib/features/invoicing/domain/entities/vat_declaration.dart b/lib/features/invoicing/domain/entities/vat_declaration.dart
+new file mode 100644
+index 0000000..b193826
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/vat_declaration.dart
+@@ -0,0 +1,110 @@
++/// En que esta una declaracion de IVA presentada (los estados que la web
++/// agrupa en `declarationEstado`).
++enum VatDeclarationStatus {
++  /// Se recibio y se esta procesando.
++  inProcess('EN_PROCESO', 'En proceso'),
++
++  /// Presentada, falta pagarla.
++  pendingPayment('PENDIENTE_PAGO', 'Pendiente de pago'),
++
++  /// Presentada y pagada.
++  paid('PAGADA', 'Pagada'),
++
++  /// Presentada sin monto a pagar.
++  noPayment('SIN_PAGO', 'Sin pago'),
++
++  /// Anulada o dejada sin efecto (por ejemplo, por una sustitutiva).
++  annulled('ANULADA', 'Anulada');
++
++  const VatDeclarationStatus(this.code, this.label);
++
++  /// El codigo del core.
++  final String code;
++
++  /// El texto para el contribuyente.
++  final String label;
++
++  /// El estado de [code], o `null` si esta version no lo conoce.
++  static VatDeclarationStatus? fromCode(String code) {
++    for (final status in values) {
++      if (status.code == code) return status;
++    }
++    return null;
++  }
++}
++
++/// Una declaracion de IVA (forma 99030) ya presentada.
++class VatDeclaration {
++  /// Crea la declaracion.
++  const VatDeclaration({
++    required this.id,
++    required this.period,
++    required this.status,
++    required this.amountCents,
++    required this.submittedAt,
++    this.formNumber,
++    this.isSubstitute = false,
++  });
++
++  /// Id de la declaracion en el core.
++  final String id;
++
++  /// El mes, `AAAAMM`.
++  final String period;
++
++  /// En que esta.
++  final VatDeclarationStatus status;
++
++  /// El total a pagar que se presento (casilla 90), en centimos.
++  final int amountCents;
++
++  /// Cuando se presento.
++  final DateTime submittedAt;
++
++  /// El numero de la planilla, si el core ya lo asigno.
++  final String? formNumber;
++
++  /// Si sustituye a otra anterior.
++  final bool isSubstitute;
++}
++
++/// Lo que el core dice de la declaracion de IVA de un mes: si ya hay una
++/// presentada y si se puede presentar (o sustituir). La app no decide nada
++/// de eso: lo lee.
++class VatDeclarationState {
++  /// Crea el estado.
++  const VatDeclarationState({
++    required this.period,
++    this.declaration,
++    this.canPresent = false,
++    this.canSubstitute = false,
++    this.reason,
++    this.justPresented = false,
++  });
++
++  /// El mes, `AAAAMM`.
++  final String period;
++
++  /// La declaracion vigente del mes, o `null` si no se ha presentado.
++  final VatDeclaration? declaration;
++
++  /// Si el core deja presentarla ahora.
++  final bool canPresent;
++
++  /// Si el core deja presentar una sustitutiva.
++  final bool canSubstitute;
++
++  /// Por que no se puede presentar (texto del core), si no se puede.
++  final String? reason;
++
++  /// Si se acaba de presentar en esta pantalla.
++  final bool justPresented;
++
++  /// Una copia con la [declaration] recien presentada.
++  VatDeclarationState presented(VatDeclaration declaration) =>
++      VatDeclarationState(
++        period: period,
++        declaration: declaration,
++        justPresented: true,
++      );
++}
+diff --git a/lib/features/invoicing/domain/vat_declaration_logic.dart b/lib/features/invoicing/domain/vat_declaration_logic.dart
+new file mode 100644
+index 0000000..65c8361
+--- /dev/null
++++ b/lib/features/invoicing/domain/vat_declaration_logic.dart
+@@ -0,0 +1,48 @@
++import 'package:seniat/core/error/failure.dart';
++
++/// El texto que firma el telefono al presentar la declaracion de IVA, tal
++/// cual lo arma el core (UTF-8, sin salto final):
++///
++/// ```text
++/// DECLARACION_IVA
++/// forma=99030
++/// periodo=<AAAAMM>
++/// monto=<total a pagar en centimos>
++/// sustitutiva=<true|false>
++/// llave=<Idempotency-Key>
++/// ```
++///
++/// Lleva el monto: lo que se firma es lo que se ve en pantalla, y si los
++/// libros cambiaron, el core rechaza la firma en vez de presentar otra
++/// cifra. Lleva la llave: una firma capturada no sirve para otra
++/// presentacion.
++String vatDeclarationSigningIntent({
++  required String period,
++  required int amountCents,
++  required bool substitute,
++  required String idempotencyKey,
++}) => [
++  'DECLARACION_IVA',
++  'forma=99030',
++  'periodo=$period',
++  'monto=$amountCents',
++  'sustitutiva=$substitute',
++  'llave=$idempotencyKey',
++].join('\n');
++
++/// El texto para el contribuyente de un fallo al presentar. Los codigos los
++/// decide el core; los que no se conocen salen con su propio texto.
++String vatDeclarationFailureMessage(Failure failure) => switch (failure.code) {
++  'PERIODO_NO_TERMINADO' =>
++    'El mes todavía no termina: la declaración se presenta cuando '
++        'cierra.',
++  'MONTO_DESACTUALIZADO' =>
++    'Tus libros cambiaron mientras revisabas. Vuelve a abrir la '
++        'planilla y revisa el total.',
++  'DECLARACION_YA_PRESENTADA' =>
++    'Este mes ya tiene una declaración presentada.',
++  'CERTIFICADO_REQUERIDO' =>
++    'Necesitas tu certificado de facturación activo para firmar la '
++        'declaración.',
++  _ => failure.message,
++};
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.dart b/lib/features/invoicing/presentation/declarations_notifier.dart
+new file mode 100644
+index 0000000..865f446
+--- /dev/null
++++ b/lib/features/invoicing/presentation/declarations_notifier.dart
+@@ -0,0 +1,128 @@
++import 'package:riverpod_annotation/riverpod_annotation.dart';
++import 'package:seniat/core/device/signing_key_service.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/data/declarations_api.dart';
++import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/note_logic.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++
++part 'declarations_notifier.g.dart';
++
++/// Desactiva el reintento automatico de Riverpod.
++Duration? _noAutoRetry(int retryCount, Object error) => null;
++
++/// Repositorio de las declaraciones.
++@Riverpod(keepAlive: true)
++DeclarationsRepository declarationsRepository(Ref ref) =>
++    DeclarationsApi(ref.watch(invoicingDioProvider));
++
++/// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++/// [present], la presentacion firmada. `null` si el core todavia no publica
++/// el servicio (la tarjeta se oculta).
++@Riverpod(retry: _noAutoRetry)
++class VatDeclarationNotifier extends _$VatDeclarationNotifier {
++  /// Una llave por solicitud (monto y tipo): un reintento tras un fallo la
++  /// reusa (el core solo repite declaraciones presentadas con exito) y otra
++  /// cifra estrena otra.
++  String? _idempotencyKey;
++  String? _keyScope;
++
++  @override
++  Future<VatDeclarationState?> build(String period) async {
++    requireInvoicingAccount(ref);
++    return switch (await ref
++        .watch(declarationsRepositoryProvider)
++        .vat(period)) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(failure),
++    };
++  }
++
++  /// Pide la biometria del sistema antes de firmar. Con la llave del
++  /// telefono no pide nada aqui: el dialogo del sistema sale al firmar.
++  Future<String?> confirmBiometrics() => confirmBiometricsBeforeSigning(
++    ref,
++    reason: 'Confirma que eres tú para firmar la declaración de IVA',
++  );
++
++  /// Firma y presenta la declaracion con el total [amountCents] que se vio.
++  /// Si el core exige la firma del telefono, [key] se ignora y se firma
++  /// `vatDeclarationSigningIntent`; si no, autoriza la clave [key], que no
++  /// se guarda.
++  ///
++  /// Al presentarse deja la declaracion en el estado y devuelve
++  /// `SignAccepted`. Si el core dice que ya estaba presentada o que los
++  /// libros cambiaron, recarga.
++  Future<SignResult> present({
++    required int amountCents,
++    required String key,
++    bool substitute = false,
++  }) async {
++    final period = this.period;
++    final scope = '$amountCents|$substitute';
++    if (_keyScope != scope) _idempotencyKey = null;
++    _keyScope = scope;
++    final usedKey = _idempotencyKey ??= newIdempotencyKey();
++    final ConversionAuthorization authorization;
++    switch (await conversionAuthorization(
++      ref,
++      key: key,
++      fingerprint: vatDeclarationSigningIntent(
++        period: period,
++        amountCents: amountCents,
++        substitute: substitute,
++        idempotencyKey: usedKey,
++      ),
++      reconfirmReason: 'Confirma que eres tú para firmar la declaración de IVA',
++      prompt: const SigningKeyPrompt(
++        title: 'Firmar la declaración de IVA',
++        subtitle: 'Confirma que eres tú con tu huella o tu rostro',
++      ),
++    )) {
++      case Success(:final value):
++        authorization = value;
++      case Error(:final failure):
++        return SignFailed(failure.message);
++    }
++    final result = await ref
++        .read(declarationsRepositoryProvider)
++        .presentVat(
++          period: period,
++          amountCents: amountCents,
++          substitute: substitute,
++          authorization: authorization,
++          idempotencyKey: usedKey,
++        );
++    switch (result) {
++      case Success(:final value):
++        _idempotencyKey = null;
++        _keyScope = null;
++        state = AsyncData(VatDeclarationState(period: period).presented(value));
++        return const SignAccepted();
++      case Error(:final failure):
++        onSigningFailure(ref, failure);
++        if (failure.code == 'DECLARACION_YA_PRESENTADA' ||
++            failure.code == 'MONTO_DESACTUALIZADO') {
++          ref.invalidateSelf();
++        }
++        final detail = signingErrorDetail(failure.cause);
++        return switch (failure.code) {
++          'PIN_INVALIDO' => SignWrongKey(
++            message: failure.message,
++            attemptsLeft: detail?.attemptsLeft,
++          ),
++          'PIN_BLOQUEADO' => SignLocked(
++            message: failure.message,
++            until: detail?.lockedUntil,
++          ),
++          _ => SignFailed(vatDeclarationFailureMessage(failure)),
++        };
++    }
++  }
++}
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.g.dart b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+new file mode 100644
+index 0000000..a73d18f
+--- /dev/null
++++ b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+@@ -0,0 +1,182 @@
++// GENERATED CODE - DO NOT MODIFY BY HAND
++
++part of 'declarations_notifier.dart';
++
++// **************************************************************************
++// RiverpodGenerator
++// **************************************************************************
++
++// GENERATED CODE - DO NOT MODIFY BY HAND
++// ignore_for_file: type=lint, type=warning
++/// Repositorio de las declaraciones.
++
++@ProviderFor(declarationsRepository)
++final declarationsRepositoryProvider = DeclarationsRepositoryProvider._();
++
++/// Repositorio de las declaraciones.
++
++final class DeclarationsRepositoryProvider
++    extends
++        $FunctionalProvider<
++          DeclarationsRepository,
++          DeclarationsRepository,
++          DeclarationsRepository
++        >
++    with $Provider<DeclarationsRepository> {
++  /// Repositorio de las declaraciones.
++  DeclarationsRepositoryProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: null,
++        name: r'declarationsRepositoryProvider',
++        isAutoDispose: false,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$declarationsRepositoryHash();
++
++  @$internal
++  @override
++  $ProviderElement<DeclarationsRepository> $createElement(
++    $ProviderPointer pointer,
++  ) => $ProviderElement(pointer);
++
++  @override
++  DeclarationsRepository create(Ref ref) {
++    return declarationsRepository(ref);
++  }
++
++  /// {@macro riverpod.override_with_value}
++  Override overrideWithValue(DeclarationsRepository value) {
++    return $ProviderOverride(
++      origin: this,
++      providerOverride: $SyncValueProvider<DeclarationsRepository>(value),
++    );
++  }
++}
++
++String _$declarationsRepositoryHash() =>
++    r'aed6fc048bdbdec72b5da331c3686d46d175ffaf';
++
++/// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++/// [present], la presentacion firmada. `null` si el core todavia no publica
++/// el servicio (la tarjeta se oculta).
++
++@ProviderFor(VatDeclarationNotifier)
++final vatDeclarationProvider = VatDeclarationNotifierFamily._();
++
++/// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++/// [present], la presentacion firmada. `null` si el core todavia no publica
++/// el servicio (la tarjeta se oculta).
++final class VatDeclarationNotifierProvider
++    extends
++        $AsyncNotifierProvider<VatDeclarationNotifier, VatDeclarationState?> {
++  /// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++  /// [present], la presentacion firmada. `null` si el core todavia no publica
++  /// el servicio (la tarjeta se oculta).
++  VatDeclarationNotifierProvider._({
++    required VatDeclarationNotifierFamily super.from,
++    required String super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'vatDeclarationProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$vatDeclarationNotifierHash();
++
++  @override
++  String toString() {
++    return r'vatDeclarationProvider'
++        ''
++        '($argument)';
++  }
++
++  @$internal
++  @override
++  VatDeclarationNotifier create() => VatDeclarationNotifier();
++
++  @override
++  bool operator ==(Object other) {
++    return other is VatDeclarationNotifierProvider &&
++        other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$vatDeclarationNotifierHash() =>
++    r'76d19ff1688fe05160bed0a17bb6ff3b03bfc77b';
++
++/// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++/// [present], la presentacion firmada. `null` si el core todavia no publica
++/// el servicio (la tarjeta se oculta).
++
++final class VatDeclarationNotifierFamily extends $Family
++    with
++        $ClassFamilyOverride<
++          VatDeclarationNotifier,
++          AsyncValue<VatDeclarationState?>,
++          VatDeclarationState?,
++          FutureOr<VatDeclarationState?>,
++          String
++        > {
++  VatDeclarationNotifierFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'vatDeclarationProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++  /// [present], la presentacion firmada. `null` si el core todavia no publica
++  /// el servicio (la tarjeta se oculta).
++
++  VatDeclarationNotifierProvider call(String period) =>
++      VatDeclarationNotifierProvider._(argument: period, from: this);
++
++  @override
++  String toString() => r'vatDeclarationProvider';
++}
++
++/// La declaracion de IVA de un mes: lo que el core dice de ella y, con
++/// [present], la presentacion firmada. `null` si el core todavia no publica
++/// el servicio (la tarjeta se oculta).
++
++abstract class _$VatDeclarationNotifier
++    extends $AsyncNotifier<VatDeclarationState?> {
++  late final _$args = ref.$arg as String;
++  String get period => _$args;
++
++  FutureOr<VatDeclarationState?> build(String period);
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref =
++        this.ref
++            as $Ref<AsyncValue<VatDeclarationState?>, VatDeclarationState?>;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<
++                AsyncValue<VatDeclarationState?>,
++                VatDeclarationState?
++              >,
++              AsyncValue<VatDeclarationState?>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, () => build(_$args));
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+index 9f0fca7..79dc42d 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+@@ -34,6 +34,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/forma30_card.dart
+ import 'package:seniat/features/invoicing/presentation/widgets/forma99030_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/show_more_button.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/vat_declaration_card.dart';
+ 
+ /// Libros de compra y venta del IVA: «Libros de compra y venta».
+ ///
+@@ -281,6 +282,8 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+           ],
+           if (data.forma99030 case final form?) ...[
+             Forma99030Card(form: form),
++            const SizedBox(height: AppSpacing.md),
++            VatDeclarationCard(form: form),
+             const SizedBox(height: AppSpacing.xl),
+           ],
+           Wrap(
+diff --git a/lib/features/invoicing/presentation/widgets/forma99030_card.dart b/lib/features/invoicing/presentation/widgets/forma99030_card.dart
+index c1f4569..1129d66 100644
+--- a/lib/features/invoicing/presentation/widgets/forma99030_card.dart
++++ b/lib/features/invoicing/presentation/widgets/forma99030_card.dart
+@@ -14,7 +14,7 @@ import 'package:seniat/features/invoicing/domain/forma99030_layout.dart';
+ /// «Planilla de IVA, forma 99030»: las casillas de la declaracion del mes,
+ /// solo para consultar. El core las calcula con los libros; la app muestra
+ /// cada concepto con su numero de casilla, en tres partes (debitos,
+-/// creditos y total a pagar). Aqui no se presenta la declaracion.
++/// creditos y total a pagar). Presentarla es de `VatDeclarationCard`.
+ class Forma99030Card extends StatefulWidget {
+   /// Crea la tarjeta.
+   const Forma99030Card({required this.form, super.key});
+@@ -44,7 +44,7 @@ class _Forma99030CardState extends State<Forma99030Card> {
+         const SizedBox(height: AppSpacing.xxs),
+         const Text(
+           'Las casillas de la declaración de IVA de este mes, calculadas con '
+-          'tus libros. Es para consultar: aquí no se presenta.',
++          'tus libros.',
+           style: AppTypography.cardDescription,
+         ),
+         const SizedBox(height: AppSpacing.sm),
+diff --git a/lib/features/invoicing/presentation/widgets/vat_declaration_card.dart b/lib/features/invoicing/presentation/widgets/vat_declaration_card.dart
+new file mode 100644
+index 0000000..cdd9ef2
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/vat_declaration_card.dart
+@@ -0,0 +1,125 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/async/single_flight.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/books_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/sign_sheet.dart';
++
++/// «Presentar la declaracion de IVA» del mes: debajo de la planilla, dice si
++/// el mes ya esta presentado (con su planilla y estado) o deja firmarla y
++/// presentarla con la hoja de firma compartida ([SignSheet]).
++///
++/// La app no decide nada fiscal: si se puede presentar o sustituir, y por
++/// que no, lo dice el core. Se oculta si el core todavia no publica el
++/// servicio o si la consulta falla (la planilla de arriba sigue a la vista).
++class VatDeclarationCard extends ConsumerStatefulWidget {
++  /// Crea la tarjeta para la planilla [form].
++  const VatDeclarationCard({required this.form, super.key});
++
++  /// La planilla del mes: de aqui sale el total que se firma.
++  final Forma99030 form;
++
++  @override
++  ConsumerState<VatDeclarationCard> createState() => _VatDeclarationCardState();
++}
++
++class _VatDeclarationCardState extends ConsumerState<VatDeclarationCard> {
++  /// Evita abrir dos hojas de firma con un doble toque.
++  final SingleFlight _signing = SingleFlight();
++
++  Future<void> _present({required bool substitute}) async {
++    final form = widget.form;
++    final notifier = ref.read(vatDeclarationProvider(form.period).notifier);
++    final device = await settleHasDeviceCertificate(
++      ref.read(hasDeviceCertificateProvider.future),
++    );
++    if (!mounted) return;
++    await SignSheet.show(
++      context,
++      requiresKey: !device,
++      title: substitute ? 'Firmar la sustitutiva' : 'Firmar la declaración',
++      rows: [
++        ('Declaración', 'IVA · forma 99030'),
++        ('Mes', periodName(form.period)),
++        ('Tipo', substitute ? 'Sustitutiva' : 'Original'),
++        ('Total a pagar', formatCents(form.totalToPay)),
++      ],
++      onBiometrics: notifier.confirmBiometrics,
++      onSign: (key) => notifier.present(
++        amountCents: form.totalToPay,
++        key: key,
++        substitute: substitute,
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final async = ref.watch(vatDeclarationProvider(widget.form.period));
++    final state = async.value;
++    if (state == null) return const SizedBox.shrink();
++    final declaration = state.declaration;
++    return Column(
++      key: const Key('vat_declaration_card'),
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      spacing: AppSpacing.sm,
++      children: [
++        if (state.justPresented)
++          const InfoBanner.success(
++            key: Key('vat_declaration_presented'),
++            title: 'Declaración presentada',
++            message: 'La firmamos con tu certificado y quedó registrada.',
++          ),
++        if (declaration != null) ...[
++          const Text('Tu declaración', style: AppTypography.tabSectionTitle),
++          NoteFacts(
++            key: const Key('vat_declaration_facts'),
++            [
++              ('Estado', declaration.status.label),
++              if (declaration.formNumber case final number?)
++                ('Planilla Nº', number),
++              if (declaration.isSubstitute) ('Tipo', 'Sustitutiva'),
++              ('Presentada', formatShortDate(declaration.submittedAt)),
++              ('Total a pagar', formatCents(declaration.amountCents)),
++            ],
++            strongLast: true,
++          ),
++        ] else if (!state.canPresent)
++          if (state.reason case final reason?)
++            InfoBanner.info(
++              key: const Key('vat_declaration_reason'),
++              title: 'Todavía no se puede presentar',
++              message: reason,
++            ),
++        if (declaration == null && state.canPresent)
++          AppButton.primary(
++            key: const Key('vat_declaration_present'),
++            label: 'Presentar la declaración',
++            icon: LucideIcons.shieldCheck,
++            onPressed: () =>
++                unawaited(_signing.run(() => _present(substitute: false))),
++          ),
++        if (declaration != null && state.canSubstitute)
++          AppButton.secondary(
++            key: const Key('vat_declaration_substitute'),
++            label: 'Presentar una sustitutiva',
++            icon: LucideIcons.shieldCheck,
++            onPressed: () =>
++                unawaited(_signing.run(() => _present(substitute: true))),
++          ),
++      ],
++    );
++  }
++}
+diff --git a/test/features/invoicing/vat_declaration_test.dart b/test/features/invoicing/vat_declaration_test.dart
+new file mode 100644
+index 0000000..57bd5d7
+--- /dev/null
++++ b/test/features/invoicing/vat_declaration_test.dart
+@@ -0,0 +1,558 @@
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/features/invoicing/data/declarations_api.dart';
++import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
++import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/vat_declaration_card.dart';
++
++import '../../support/fake_signing_key_service.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++/// Repositorio de declaraciones que responde lo que se le configure.
++class _FakeDeclarations implements DeclarationsRepository {
++  VatDeclarationState? current;
++  final answers = <Result<VatDeclaration>>[];
++  final calls = <Map<String, Object?>>[];
++
++  @override
++  Future<Result<VatDeclarationState?>> vat(String period) async =>
++      Success(current);
++
++  @override
++  Future<Result<VatDeclaration>> presentVat({
++    required String period,
++    required int amountCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'period': period,
++      'amountCents': amountCents,
++      'substitute': substitute,
++      'authorization': authorization,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++}
++
++final _declaration = VatDeclaration(
++  id: 'd-1',
++  period: '202610',
++  status: VatDeclarationStatus.pendingPayment,
++  amountCents: 17457128,
++  submittedAt: DateTime(2026, 11, 5),
++  formNumber: '99030-202610-000001',
++);
++
++const _form = Forma99030(period: '202610', boxes: {90: 17457128});
++
++const _account = InvoicingAccount(taxId: 'V123456789', name: 'MARIANA SALAS');
++
++const _deviceKey = 'seniat_invoicing_V123456789_0123456789abcdef_k1';
++
++void main() {
++  group('la intencion que se firma', () {
++    test('lleva forma, mes, monto en centimos, tipo y llave', () {
++      expect(
++        vatDeclarationSigningIntent(
++          period: '202610',
++          amountCents: 17457128,
++          substitute: false,
++          idempotencyKey: 'k-1',
++        ),
++        'DECLARACION_IVA\nforma=99030\nperiodo=202610\nmonto=17457128\n'
++        'sustitutiva=false\nllave=k-1',
++      );
++    });
++
++    test('una sustitutiva firma otro texto', () {
++      String intent({required bool substitute}) => vatDeclarationSigningIntent(
++        period: '202610',
++        amountCents: 100,
++        substitute: substitute,
++        idempotencyKey: 'k',
++      );
++
++      expect(intent(substitute: true), isNot(intent(substitute: false)));
++    });
++  });
++
++  group('los fallos al presentar', () {
++    String message(String code) => vatDeclarationFailureMessage(
++      ValidationFailure(message: 'del core', code: code),
++    );
++
++    test('los codigos conocidos se explican', () {
++      expect(message('PERIODO_NO_TERMINADO'), contains('todavía no termina'));
++      expect(message('MONTO_DESACTUALIZADO'), contains('libros cambiaron'));
++      expect(message('DECLARACION_YA_PRESENTADA'), contains('ya tiene'));
++      expect(message('CERTIFICADO_REQUERIDO'), contains('certificado'));
++    });
++
++    test('uno desconocido sale con el texto del core', () {
++      expect(message('OTRO'), 'del core');
++    });
++  });
++
++  group('VatDeclarationDto', () {
++    test('lee el estado con la declaracion vigente', () {
++      final state = VatDeclarationDto.state({
++        'periodo': '202610',
++        'declaracion': {
++          'id': 'd-1',
++          'periodo': '202610',
++          'estado': 'PENDIENTE_PAGO',
++          'montoAPagar': 174571.28,
++          'fechaPresentacion': '2026-11-05T10:00:00-04:00',
++          'numeroPlanilla': '99030-202610-000001',
++          'sustitutiva': true,
++        },
++        'puedePresentar': false,
++        'puedeSustituir': true,
++        'motivo': null,
++      }, '202610');
++
++      expect(state.canSubstitute, isTrue);
++      expect(state.canPresent, isFalse);
++      final declaration = state.declaration!;
++      expect(declaration.amountCents, 17457128);
++      expect(declaration.status, VatDeclarationStatus.pendingPayment);
++      expect(declaration.formNumber, '99030-202610-000001');
++      expect(declaration.isSubstitute, isTrue);
++    });
++
++    test('sin declaracion y con motivo', () {
++      final state = VatDeclarationDto.state({
++        'periodo': '202612',
++        'declaracion': null,
++        'puedePresentar': false,
++        'motivo': 'El mes todavía no termina.',
++      }, '202612');
++
++      expect(state.declaration, isNull);
++      expect(state.reason, 'El mes todavía no termina.');
++    });
++
++    test('un estado desconocido es un FormatException', () {
++      expect(
++        () => VatDeclarationDto.declarationOf({
++          'id': 'd',
++          'periodo': '202610',
++          'estado': 'RARO',
++          'montoAPagar': 1,
++          'fechaPresentacion': '2026-11-05T10:00:00-04:00',
++        }),
++        throwsFormatException,
++      );
++    });
++  });
++
++  group('DeclarationsApi', () {
++    late _MockDio dio;
++    late DeclarationsApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = DeclarationsApi(dio);
++    });
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: DeclarationPaths.vat),
++    );
++
++    test('consulta el mes y lo devuelve', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.vat,
++          queryParameters: {'periodo': '202610'},
++        ),
++      ).thenAnswer((_) async => ok({'puedePresentar': true}));
++
++      final result = await api.vat('202610');
++
++      expect((result as Success<VatDeclarationState?>).value!.canPresent, true);
++    });
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: DeclarationPaths.vat);
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.vat,
++          queryParameters: {'periodo': '202610'},
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.vat('202610');
++
++      expect((result as Success<VatDeclarationState?>).value, isNull);
++    });
++
++    test('un mes mal escrito no sale a la red', () async {
++      final result = await api.vat('2026-10');
++
++      expect((result as Error<VatDeclarationState?>).failure, isNotNull);
++      verifyZeroInteractions(dio);
++    });
++
++    Map<String, dynamic> declarationJson() => {
++      'id': 'd-1',
++      'periodo': '202610',
++      'estado': 'PENDIENTE_PAGO',
++      'montoAPagar': 174571.28,
++      'fechaPresentacion': '2026-11-05T10:00:00-04:00',
++    };
++
++    test('presenta con la clave y la llave de idempotencia', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.vat,
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer((_) async => ok(declarationJson()));
++
++      final result = await api.presentVat(
++        period: '202610',
++        amountCents: 17457128,
++        substitute: false,
++        authorization: const ConversionAuthorization.key('Clave-123'),
++        idempotencyKey: 'k-1',
++      );
++
++      expect((result as Success<VatDeclaration>).value.id, 'd-1');
++      final captured = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.vat,
++          data: captureAny(named: 'data'),
++          options: captureAny(named: 'options'),
++        ),
++      ).captured;
++      expect(captured[0], {
++        'periodo': '202610',
++        'montoAPagar': 174571.28,
++        'sustitutiva': false,
++        'pin': 'Clave-123',
++      });
++      expect(
++        (captured[1] as Options).headers,
++        containsPair('Idempotency-Key', 'k-1'),
++      );
++    });
++
++    test('con la firma del telefono manda firmaDispositivo', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.vat,
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer((_) async => ok(declarationJson()));
++
++      await api.presentVat(
++        period: '202610',
++        amountCents: 100,
++        substitute: true,
++        authorization: const ConversionAuthorization.device('firma=='),
++        idempotencyKey: 'k-2',
++      );
++
++      final body =
++          verify(
++                () => dio.post<Map<String, dynamic>>(
++                  DeclarationPaths.vat,
++                  data: captureAny(named: 'data'),
++                  options: any(named: 'options'),
++                ),
++              ).captured.single
++              as Map<String, dynamic>;
++      expect(body['firmaDispositivo'], 'firma==');
++      expect(body['sustitutiva'], isTrue);
++      expect(body, isNot(contains('pin')));
++    });
++  });
++
++  group('VatDeclarationNotifier', () {
++    late _FakeDeclarations repository;
++    late FakeSigningKeyService keys;
++    late ProviderContainer container;
++    var hasDevice = false;
++
++    setUp(() {
++      repository = _FakeDeclarations()
++        ..current = const VatDeclarationState(
++          period: '202610',
++          canPresent: true,
++        );
++      keys = FakeSigningKeyService();
++      hasDevice = false;
++      container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => hasDevice),
++          signingKeyServiceProvider.overrideWithValue(keys),
++          deviceSigningKeyProvider.overrideWith((ref) async => _deviceKey),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      container.listen(vatDeclarationProvider('202610'), (_, _) {});
++    });
++
++    Future<SignResult> present({
++      int amountCents = 17457128,
++      bool substitute = false,
++      String key = 'Clave-123',
++    }) => container
++        .read(vatDeclarationProvider('202610').notifier)
++        .present(amountCents: amountCents, key: key, substitute: substitute);
++
++    test('build trae lo que dice el core', () async {
++      final state = await container.read(
++        vatDeclarationProvider('202610').future,
++      );
++
++      expect(state!.canPresent, isTrue);
++      expect(state.declaration, isNull);
++    });
++
++    test('si el core no tiene el servicio, el estado es null', () async {
++      repository.current = null;
++      container.invalidate(vatDeclarationProvider('202610'));
++
++      expect(
++        await container.read(vatDeclarationProvider('202610').future),
++        isNull,
++      );
++    });
++
++    test('presentar con clave deja la declaracion en el estado', () async {
++      await container.read(vatDeclarationProvider('202610').future);
++      repository.answers.add(Success(_declaration));
++
++      final result = await present();
++
++      expect(result, isA<SignAccepted>());
++      expect(repository.calls.single['amountCents'], 17457128);
++      expect(
++        repository.calls.single['authorization'],
++        const ConversionAuthorization.key('Clave-123'),
++      );
++      final state = container.read(vatDeclarationProvider('202610')).value!;
++      expect(state.declaration!.formNumber, '99030-202610-000001');
++      expect(state.justPresented, isTrue);
++    });
++
++    test('con el certificado del telefono firma la intencion', () async {
++      hasDevice = true;
++      await container.read(vatDeclarationProvider('202610').future);
++      repository.answers.add(Success(_declaration));
++
++      final result = await present(key: '');
++
++      expect(result, isA<SignAccepted>());
++      expect(
++        repository.calls.single['authorization'],
++        ConversionAuthorization.device(
++          base64Encode(FakeSigningKeyService.fakeSignature),
++        ),
++      );
++      final intent = vatDeclarationSigningIntent(
++        period: '202610',
++        amountCents: 17457128,
++        substitute: false,
++        idempotencyKey: repository.calls.single['idempotencyKey']! as String,
++      );
++      expect(keys.signed.single, Uint8List.fromList(utf8.encode(intent)));
++      expect(keys.prompts.single.title, 'Firmar la declaración de IVA');
++    });
++
++    test('un reintento reusa la llave; otra cifra estrena otra', () async {
++      await container.read(vatDeclarationProvider('202610').future);
++      const wrong = ValidationFailure(
++        message: 'PIN incorrecto.',
++        code: 'PIN_INVALIDO',
++        cause: SigningErrorDetail(attemptsLeft: 2),
++      );
++      repository.answers.addAll([
++        const Error(wrong),
++        const Error(wrong),
++        const Error(wrong),
++      ]);
++
++      final first = await present();
++      await present();
++      await present(amountCents: 100);
++
++      expect((first as SignWrongKey).attemptsLeft, 2);
++      final used = [for (final c in repository.calls) c['idempotencyKey']];
++      expect(used[0], used[1]);
++      expect(used[2], isNot(used[0]));
++    });
++
++    test('MONTO_DESACTUALIZADO se explica y recarga', () async {
++      await container.read(vatDeclarationProvider('202610').future);
++      repository.answers.add(
++        const Error(
++          ValidationFailure(message: 'x', code: 'MONTO_DESACTUALIZADO'),
++        ),
++      );
++
++      final result = await present();
++
++      expect((result as SignFailed).message, contains('libros cambiaron'));
++    });
++  });
++
++  group('VatDeclarationCard', () {
++    late _FakeDeclarations repository;
++
++    Future<void> pump(WidgetTester tester) async {
++      tester.view.physicalSize = const Size(400, 1600);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.reset);
++      final container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: const Scaffold(
++              body: SingleChildScrollView(
++                child: VatDeclarationCard(form: _form),
++              ),
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() => repository = _FakeDeclarations());
++
++    testWidgets('sin servicio en el core no se dibuja', (tester) async {
++      await pump(tester);
++
++      expect(find.byKey(const Key('vat_declaration_card')), findsNothing);
++    });
++
++    testWidgets('si se puede, ofrece presentar y firma con el total', (
++      tester,
++    ) async {
++      repository
++        ..current = const VatDeclarationState(
++          period: '202610',
++          canPresent: true,
++        )
++        ..answers.add(Success(_declaration));
++      await pump(tester);
++
++      await tester.tap(find.byKey(const Key('vat_declaration_present')));
++      await tester.pumpAndSettle();
++      expect(find.text('Firmar la declaración'), findsOneWidget);
++      expect(find.text('IVA · forma 99030'), findsOneWidget);
++      expect(find.text('Octubre 2026'), findsOneWidget);
++      expect(find.text('Original'), findsOneWidget);
++      expect(find.textContaining('174.571,28'), findsWidgets);
++
++      await tester.tap(find.byKey(const Key('sign_sheet_start')));
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byKey(const Key('sign_sheet_key')),
++        'Clave-123',
++      );
++      await tester.pump();
++      await tester.tap(find.byKey(const Key('sign_sheet_confirm')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('vat_declaration_presented')), findsOne);
++      expect(find.byKey(const Key('vat_declaration_facts')), findsOne);
++      expect(find.text('Pendiente de pago'), findsOneWidget);
++      expect(find.text('99030-202610-000001'), findsOneWidget);
++      expect(find.byKey(const Key('vat_declaration_present')), findsNothing);
++      expect(repository.calls.single['amountCents'], 17457128);
++    });
++
++    testWidgets('si el mes no termino, dice por que y no ofrece firmar', (
++      tester,
++    ) async {
++      repository.current = const VatDeclarationState(
++        period: '202610',
++        reason: 'El mes todavía no termina.',
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('vat_declaration_reason')), findsOneWidget);
++      expect(find.text('El mes todavía no termina.'), findsOneWidget);
++      expect(find.byKey(const Key('vat_declaration_present')), findsNothing);
++    });
++
++    testWidgets(
++      'presentada muestra su estado; sustituir solo si el core deja',
++      (
++        tester,
++      ) async {
++        repository.current = VatDeclarationState(
++          period: '202610',
++          declaration: _declaration,
++          canSubstitute: true,
++        );
++        await pump(tester);
++
++        expect(find.byKey(const Key('vat_declaration_facts')), findsOneWidget);
++        expect(find.byKey(const Key('vat_declaration_present')), findsNothing);
++        expect(
++          find.byKey(const Key('vat_declaration_substitute')),
++          findsOneWidget,
++        );
++      },
++    );
++
++    testWidgets('presentada sin cambios no ofrece sustituir', (tester) async {
++      repository.current = VatDeclarationState(
++        period: '202610',
++        declaration: _declaration,
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('vat_declaration_substitute')), findsNothing);
++    });
++  });
++}
+-- 
+2.56.1.windows.1
+

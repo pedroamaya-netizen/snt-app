@@ -1,0 +1,981 @@
+From bca756c0cbcdc11097e67754524c1aa57012cfcb Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 16:34:00 -0400
+Subject: [PATCH] =?UTF-8?q?Cat=C3=A1logo:=20precio=20guardado=20por=20prod?=
+ =?UTF-8?q?ucto=20y=20moneda=20(bol=C3=ADvares,=20d=C3=B3lares=20o=20euros?=
+ =?UTF-8?q?)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Cada producto puede guardar su precio sin IVA y la moneda. Al elegirlo en la factura o en Cobrar la línea sale con el precio, convertido a bolívares con la tasa BCV si está en divisas; sin tasa queda vacío para escribirlo. Campos precio y moneda opcionales, por acordar con el core.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  18 +-
+ .../invoicing/data/dtos/catalog_dto.dart      |  14 +-
+ .../invoicing/domain/catalog_logic.dart       |  39 ++++-
+ .../invoicing/domain/entities/catalog.dart    |  57 ++++++-
+ .../presentation/catalog_items_host.dart      |  16 ++
+ .../presentation/screens/document_wizard.dart |   9 +
+ .../screens/quick_charge_screen.dart          |  10 ++
+ .../widgets/catalog_product_sheet.dart        |  61 ++++++-
+ .../widgets/contingency_items_editor.dart     |   6 +-
+ .../data/catalog_repository_impl_test.dart    |  74 ++++++++
+ .../invoicing/domain/catalog_logic_test.dart  | 105 ++++++++++++
+ .../document_wizard_catalog_test.dart         | 159 +++++++++++++++++-
+ 12 files changed, 551 insertions(+), 17 deletions(-)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..e8c4670 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -1810,7 +1810,14 @@ y 20 % cuando fiscalización confirme: cambiaría la tasa, no el contrato).
+ ### Mi catálogo
+ 
+ Lo que el contribuyente vende o los servicios que presta, por secciones y con su alícuota. **No es
+-inventario:** sin precios ni existencias; el precio se escribe en cada factura. Es del RIF del token.
++inventario:** sin existencias. Desde el 18-dic-2026 cada producto puede guardar su **precio sin IVA y la
++moneda** en que se fija (bolívares, dólares o euros) para facturar más rápido; sin precio, se escribe en
++cada factura como antes. Es del RIF del token.
++
++> **Contrato pendiente con el core.** `precio` y `moneda` son campos nuevos de `Producto` que la demo ya
++> guarda y devuelve, pero que el core real todavía no conoce: hay que acordarlos con Guillermo y Teo
++> antes de integrar. La app los trata como opcionales (sin `precio`, el producto queda sin precio y sin
++> `moneda`; con `precio` y sin `moneda`, bolívares).
+ 
+ **Endpoints** (gateway → `/api/v1/me/catalogo/**`; sin firma ni `Idempotency-Key`):
+ 
+@@ -1818,7 +1825,7 @@ inventario:** sin precios ni existencias; el precio se escribe en cada factura.
+ |---|---|---|
+ | `GET` | `/api/invoicing/catalog` | `{secciones, productos, combos}` completo; la búsqueda es local |
+ | `POST` / `PUT` / `DELETE` | `/api/invoicing/catalog/sections[/{id}]` | `{nombre}`. Borrar deja sus productos y combos «Sin sección». 409 `SECCION_DUPLICADA` trae `seccionId` |
+-| `POST` / `PUT` / `DELETE` | `/api/invoicing/catalog/products[/{id}]` | `{nombre, alicuota, seccionId, codigo}` (un código vacío no viaja). Borrar lo saca de los combos y elimina el combo que queda con uno |
++| `POST` / `PUT` / `DELETE` | `/api/invoicing/catalog/products[/{id}]` | `{nombre, alicuota, seccionId, codigo, precio, moneda}` (un código vacío no viaja; `precio` es un número con dos decimales y `moneda` `VES`, `USD` o `EUR`, y sin precio no viaja ninguno de los dos). Borrar lo saca de los combos y elimina el combo que queda con uno |
+ | `POST` / `PUT` / `DELETE` | `/api/invoicing/catalog/combos[/{id}]` | `{nombre, seccionId, componentes: [{productoId, cantidad}]}`, de 2 a 50 |
+ | `POST` | `/api/invoicing/catalog/usage` | `{productos, combos}` tras emitir; ids ajenos se ignoran |
+ | `POST` | `/api/invoicing/catalog/import` | **No se usa en la app** (ver abajo) |
+@@ -1841,6 +1848,13 @@ con el `detail` del core (`facturadorFailure`).
+ - `presentation/catalog_notifier.dart`: `catalogProvider` (`CatalogNotifier`, `keepAlive`, sin
+   reintento automático) y `catalogIndexProvider`.
+ 
++**Precio y moneda.** `CatalogCurrency` (`VES`, `USD`, `EUR`) y `CatalogProduct.priceCents` (en céntimos de
++su moneda). La factura siempre se calcula en bolívares: al elegir el producto, `catalogPriceInBolivares`
++pasa un precio en divisas a bolívares con la tasa BCV vigente de esa moneda (la del dólar o la de
++`referenceChoices`) y lo deja en el precio de la línea. Si hoy no hay tasa para esa moneda, la línea queda
++con el precio vacío para escribirlo. La sugerencia muestra el precio («Víveres, Exento, US$ 4,50»). Al
++«Guardar en mi catálogo» una línea ya con precio, ese precio (en bolívares) llena el formulario.
++
+ **Estados y caché.** `catalogProvider` es un `AsyncNotifier<Catalog>`: carga, dato o error con
+ «Reintentar» (`reload`). Es la caché simple del catálogo: lo comparten la pantalla y el editor de
+ ítems. **Cada escritura que sale bien lo vuelve a pedir** (el core aplica reglas que la app no repite:
+diff --git a/lib/features/invoicing/data/dtos/catalog_dto.dart b/lib/features/invoicing/data/dtos/catalog_dto.dart
+index 56638a2..62f4e9a 100644
+--- a/lib/features/invoicing/data/dtos/catalog_dto.dart
++++ b/lib/features/invoicing/data/dtos/catalog_dto.dart
+@@ -41,6 +41,7 @@ abstract final class CatalogDto {
+     final vat = VatRate.fromCode(json['alicuota']! as String);
+     if (vat == null) return null;
+     final lastUse = json['ultimoUso'];
++    final price = json['precio'];
+     return CatalogProduct(
+       id: json['id']! as String,
+       name: json['nombre']! as String,
+@@ -49,6 +50,12 @@ abstract final class CatalogDto {
+       code: _stringOrNull(json['codigo']),
+       uses: (json['usos'] as num?)?.toInt() ?? 0,
+       lastUsedAt: lastUse is String ? DateTime.parse(lastUse) : null,
++      // El precio es opcional (los productos de antes no lo tienen) y su
++      // moneda, si el core no la manda o no es una conocida, bolivares.
++      priceCents: price is num ? (price * 100).round() : null,
++      currency:
++          CatalogCurrency.fromCode(json['moneda'] as String?) ??
++          CatalogCurrency.bolivares,
+     );
+   }
+ 
+@@ -74,13 +81,18 @@ abstract final class CatalogDto {
+   );
+ 
+   /// Cuerpo de `POST` y `PUT .../products`: `{nombre, alicuota, seccionId,
+-  /// codigo}`. Un codigo vacio no viaja.
++  /// codigo, precio, moneda}`. Un codigo vacio no viaja; el precio (numero con
++  /// dos decimales) y su moneda viajan juntos, y sin precio ninguno de los dos.
+   static Map<String, dynamic> productBody(CatalogProductDraft draft) => {
+     'nombre': draft.name.trim(),
+     'alicuota': draft.vat.code,
+     'seccionId': draft.sectionId,
+     if (draft.code?.trim() case final code? when code.isNotEmpty)
+       'codigo': code,
++    if (draft.priceCents case final cents? when cents > 0) ...{
++      'precio': cents / 100,
++      'moneda': draft.currency.code,
++    },
+   };
+ 
+   /// Cuerpo de `POST` y `PUT .../combos`: `{nombre, seccionId,
+diff --git a/lib/features/invoicing/domain/catalog_logic.dart b/lib/features/invoicing/domain/catalog_logic.dart
+index 36f4346..531c39f 100644
+--- a/lib/features/invoicing/domain/catalog_logic.dart
++++ b/lib/features/invoicing/domain/catalog_logic.dart
+@@ -5,6 +5,8 @@ library;
+ import 'dart:math';
+ 
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/exchange_rate.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
+ 
+ /// Desde cuantas letras se sugiere al escribir la descripcion de un item.
+@@ -186,10 +188,39 @@ CatalogSection? sectionNamed(Catalog catalog, String name) {
+ int lineQuantityOf(double quantity) => max(1, quantity.round());
+ 
+ /// «Sección, 16 %» o «Sin sección, Exento»: lo que se lee bajo el nombre de
+-/// un producto.
+-String productDetail(Catalog catalog, CatalogProduct product) =>
+-    '${catalog.sectionName(product.sectionId) ?? 'Sin sección'}, '
+-    '${product.vat.label}';
++/// un producto. Si guarda su precio, va al final: «Víveres, 16 %, US$ 4,50».
++String productDetail(Catalog catalog, CatalogProduct product) {
++  final price = catalogPriceLabel(product);
++  return '${catalog.sectionName(product.sectionId) ?? 'Sin sección'}, '
++      '${product.vat.label}'
++      '${price == null ? '' : ', $price'}';
++}
++
++/// El precio de [product] con su moneda («Bs. 1.500,00», «US$ 4,50»), o
++/// `null` si no lo guarda.
++String? catalogPriceLabel(CatalogProduct product) {
++  final cents = product.priceCents;
++  if (cents == null || cents <= 0) return null;
++  return '${product.currency.symbol} ${formatCentsDigits(cents)}';
++}
++
++/// El precio de [product] en centimos de bolivares, listo para la factura.
++///
++/// Un precio en dolares o euros se convierte a la tasa BCV de la moneda
++/// ([rateOf] la da por codigo ISO); devuelve `null` si el producto no tiene
++/// precio o, siendo en divisas, hoy no hay tasa (entonces el precio se
++/// escribe a mano).
++int? catalogPriceInBolivares(
++  CatalogProduct product,
++  ExchangeRate? Function(String currency) rateOf,
++) {
++  final cents = product.priceCents;
++  if (cents == null || cents <= 0) return null;
++  if (product.currency == CatalogCurrency.bolivares) return cents;
++  final rate = rateOf(product.currency.code)?.rate;
++  if (rate == null || rate <= 0) return null;
++  return (cents * rate).round();
++}
+ 
+ /// «Combo, 3 productos».
+ String comboDetail(CatalogCombo combo) {
+diff --git a/lib/features/invoicing/domain/entities/catalog.dart b/lib/features/invoicing/domain/entities/catalog.dart
+index be14b09..a445f54 100644
+--- a/lib/features/invoicing/domain/entities/catalog.dart
++++ b/lib/features/invoicing/domain/entities/catalog.dart
+@@ -1,8 +1,10 @@
+ /// Mi catalogo: lo que el contribuyente vende o los servicios que presta, por
+ /// secciones y con su alicuota, para facturar mas rapido.
+ ///
+-/// **No es un inventario:** no lleva precios ni existencias; el precio se
+-/// escribe en cada factura. Es del RIF del token: ninguna ruta lo lleva.
++/// **No es un inventario:** no lleva existencias. Cada producto puede
++/// guardar su precio sin IVA y la moneda en que se fija (bolivares, dolares o
++/// euros) para facturar mas rapido; si no lo tiene, el precio se escribe en
++/// cada factura. Es del RIF del token: ninguna ruta lo lleva.
+ ///
+ /// Se escriben a mano porque tienen listas (freezed 3.2.5 no compila con
+ /// ellas). Todo es de solo lectura.
+@@ -10,6 +12,40 @@ library;
+ 
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ 
++/// La moneda en que se fija el precio de un producto del catalogo.
++///
++/// La factura siempre se calcula en bolivares: un precio en dolares o euros
++/// se convierte a la tasa BCV del dia al agregarlo a la factura.
++enum CatalogCurrency {
++  /// Bolivares.
++  bolivares('VES', 'Bs.', 'Bolívares'),
++
++  /// Dolares estadounidenses.
++  dollars('USD', r'US$', 'Dólares'),
++
++  /// Euros.
++  euros('EUR', '€', 'Euros');
++
++  const CatalogCurrency(this.code, this.symbol, this.label);
++
++  /// Codigo ISO, el que viaja al core (`moneda`).
++  final String code;
++
++  /// Simbolo para mostrar el monto.
++  final String symbol;
++
++  /// Nombre en español.
++  final String label;
++
++  /// La moneda con ese codigo, o `null` si no es una de las tres.
++  static CatalogCurrency? fromCode(String? code) {
++    for (final c in values) {
++      if (c.code == code) return c;
++    }
++    return null;
++  }
++}
++
+ /// Una seccion del catalogo («Víveres», «Servicios de diseño»).
+ class CatalogSection {
+   /// Crea la seccion.
+@@ -41,6 +77,8 @@ class CatalogProduct {
+     this.sectionId,
+     this.code,
+     this.lastUsedAt,
++    this.priceCents,
++    this.currency = CatalogCurrency.bolivares,
+   });
+ 
+   /// Id que le dio el core.
+@@ -63,6 +101,13 @@ class CatalogProduct {
+ 
+   /// Cuando se uso por ultima vez, o `null`.
+   final DateTime? lastUsedAt;
++
++  /// Precio unitario sin IVA, en centimos de [currency]; `null` si el
++  /// producto no lo guarda y se escribe en cada factura.
++  final int? priceCents;
++
++  /// Moneda de [priceCents].
++  final CatalogCurrency currency;
+ }
+ 
+ /// Un producto de un combo y cuanto lleva.
+@@ -179,6 +224,8 @@ class CatalogProductDraft {
+     required this.vat,
+     this.sectionId,
+     this.code,
++    this.priceCents,
++    this.currency = CatalogCurrency.bolivares,
+   });
+ 
+   /// Nombre en la factura.
+@@ -192,6 +239,12 @@ class CatalogProductDraft {
+ 
+   /// Codigo, o `null`.
+   final String? code;
++
++  /// Precio sin IVA en centimos de [currency], o `null` si no se guarda.
++  final int? priceCents;
++
++  /// Moneda del precio.
++  final CatalogCurrency currency;
+ }
+ 
+ /// Lo que se manda al crear o editar un combo.
+diff --git a/lib/features/invoicing/presentation/catalog_items_host.dart b/lib/features/invoicing/presentation/catalog_items_host.dart
+index b29ef88..ca6b683 100644
+--- a/lib/features/invoicing/presentation/catalog_items_host.dart
++++ b/lib/features/invoicing/presentation/catalog_items_host.dart
+@@ -4,11 +4,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:seniat/core/widgets/app_toast.dart';
+ import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
++import 'package:seniat/features/invoicing/domain/entities/exchange_rate.dart';
+ import 'package:seniat/features/invoicing/presentation/catalog_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/catalog_browse_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/catalog_item_support.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/catalog_product_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_items_editor.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
+ 
+ /// Mi catalogo en una pantalla que edita items: el asistente de factura y
+ /// proforma, y el cobro rapido. Las notas y la contingencia no lo usan.
+@@ -29,6 +31,11 @@ mixin CatalogItemsHost<W extends ConsumerStatefulWidget> on ConsumerState<W> {
+   /// Un id de item que no se repite.
+   int nextItemId();
+ 
++  /// La tasa BCV vigente de [currency] (codigo ISO: `USD`, `EUR`), o `null`
++  /// si hoy no hay. Con ella un precio del catalogo en divisas pasa a
++  /// bolivares.
++  ExchangeRate? catalogRateOf(String currency);
++
+   /// Si [item] sigue como se creo: «Buscar en mi catálogo» lo reemplaza en
+   /// vez de dejarlo vacio arriba de lo agregado.
+   bool isBlankItem(ContingencyItemDraft item) =>
+@@ -95,6 +102,7 @@ mixin CatalogItemsHost<W extends ConsumerStatefulWidget> on ConsumerState<W> {
+     vat: product.vat,
+     quantity: quantity,
+     origin: _origin(catalog, product, combo),
++    priceCents: catalogPriceInBolivares(product, catalogRateOf),
+   );
+ 
+   /// Una linea por producto de [combo], agrupadas.
+@@ -123,6 +131,12 @@ mixin CatalogItemsHost<W extends ConsumerStatefulWidget> on ConsumerState<W> {
+             ..vat = product.vat
+             ..origin = _origin(catalog, product)
+             ..suggesting = false;
++          // Con precio guardado la linea sale lista; sin el (o sin tasa para
++          // pasarlo a bolivares) se deja lo que ya habia escrito.
++          if (catalogPriceInBolivares(product, catalogRateOf)
++              case final cents?) {
++            item.price.text = textOfCents(cents);
++          }
+         case ComboMatch(:final combo):
+           final lines = _comboLines(catalog, combo);
+           if (lines.isEmpty) return;
+@@ -158,6 +172,8 @@ mixin CatalogItemsHost<W extends ConsumerStatefulWidget> on ConsumerState<W> {
+       context,
+       initialName: item.description.text.trim(),
+       initialVat: item.vat,
++      // El precio escrito en la linea esta en bolivares.
++      initialPriceCents: item.priceCents > 0 ? item.priceCents : null,
+     );
+     if (saved == null || !mounted) return;
+     setState(() {
+diff --git a/lib/features/invoicing/presentation/screens/document_wizard.dart b/lib/features/invoicing/presentation/screens/document_wizard.dart
+index 2f4f730..3241693 100644
+--- a/lib/features/invoicing/presentation/screens/document_wizard.dart
++++ b/lib/features/invoicing/presentation/screens/document_wizard.dart
+@@ -269,6 +269,15 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+   @override
+   int nextItemId() => _nextId++;
+ 
++  /// La tasa BCV de la moneda en que un producto del catalogo guarda su
++  /// precio: sale del contexto cargado (`null` si hoy no hay).
++  @override
++  ExchangeRate? catalogRateOf(String currency) => referenceRateOf(
++    currency,
++    ref.read(documentDraftProvider(_proforma)).value?.referenceChoices ??
++        const [],
++  );
++
+   /// Los items con la promocion de cada uno, si tiene.
+   List<ContingencyItem> get _items => itemsWithPromotions(_drafts, _promotions);
+ 
+diff --git a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+index 8c4c99a..410be25 100644
+--- a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
++++ b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+@@ -25,10 +25,12 @@ import 'package:seniat/core/widgets/status_tag.dart';
+ import 'package:seniat/features/invoicing/domain/contingency_logic.dart';
+ import 'package:seniat/features/invoicing/domain/document_detail_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/entities/exchange_rate.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoice_draft.dart';
+ import 'package:seniat/features/invoicing/domain/invoice_draft_logic.dart';
+ import 'package:seniat/features/invoicing/domain/invoice_qr.dart';
++import 'package:seniat/features/invoicing/domain/reference_currency.dart';
+ import 'package:seniat/features/invoicing/presentation/catalog_items_host.dart';
+ import 'package:seniat/features/invoicing/presentation/certificate_gate.dart';
+ import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
+@@ -174,6 +176,14 @@ class _QuickChargeScreenState extends ConsumerState<QuickChargeScreen>
+   @override
+   int nextItemId() => _nextId++;
+ 
++  /// La tasa BCV de la moneda en que un producto del catalogo guarda su
++  /// precio: sale del contexto cargado (`null` si hoy no hay).
++  @override
++  ExchangeRate? catalogRateOf(String currency) => referenceRateOf(
++    currency,
++    ref.read(documentDraftProvider(false)).value?.referenceChoices ?? const [],
++  );
++
+   /// El concepto propuesto cuenta como vacio: «Buscar en mi catálogo» lo
+   /// reemplaza.
+   @override
+diff --git a/lib/features/invoicing/presentation/widgets/catalog_product_sheet.dart b/lib/features/invoicing/presentation/widgets/catalog_product_sheet.dart
+index 918cad5..8b89917 100644
+--- a/lib/features/invoicing/presentation/widgets/catalog_product_sheet.dart
++++ b/lib/features/invoicing/presentation/widgets/catalog_product_sheet.dart
+@@ -15,6 +15,7 @@ import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/presentation/catalog_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
+ 
+ /// Codigo de la opcion «Sin sección» de los selectores de seccion.
+ const catalogNoSection = '__none';
+@@ -40,16 +41,17 @@ List<CatalogOption> catalogSectionOptions(
+ /// Abre el formulario de un producto del catalogo: agregar ([product]
+ /// `null`) o editar. Devuelve el producto guardado, o `null` si se cerro.
+ ///
+-/// [initialName] e [initialVat] lo llenan al guardar un item escrito a mano
+-/// («Guardar en mi catálogo»). Es una hoja inferior, como los formularios
+-/// cortos del resto de la app; el panel lateral del prototipo no existe en
+-/// el telefono.
++/// [initialName], [initialVat] e [initialPriceCents] (en bolivares) lo
++/// llenan al guardar un item escrito a mano («Guardar en mi catálogo»). Es una
++/// hoja inferior, como los formularios cortos del resto de la app; el panel
++/// lateral del prototipo no existe en el telefono.
+ Future<CatalogProduct?> showCatalogProductSheet(
+   BuildContext context, {
+   CatalogProduct? product,
+   String? initialName,
+   VatRate? initialVat,
+   String? initialSectionId,
++  int? initialPriceCents,
+ }) => showAppBottomSheet<CatalogProduct>(
+   context,
+   title: product == null ? 'Agregar producto' : 'Editar producto',
+@@ -58,11 +60,13 @@ Future<CatalogProduct?> showCatalogProductSheet(
+     initialName: initialName,
+     initialVat: initialVat,
+     initialSectionId: initialSectionId,
++    initialPriceCents: initialPriceCents,
+   ),
+ );
+ 
+ /// El cuerpo de [showCatalogProductSheet]: nombre en la factura, alicuota,
+-/// seccion (con «Crear una sección nueva») y codigo opcional.
++/// precio sin IVA con su moneda (opcional), seccion (con «Crear una sección
++/// nueva») y codigo opcional.
+ ///
+ /// Si ya hay un producto con ese nombre en la misma seccion avisa y ofrece
+ /// «Guardar igual» o «Ver el existente» (el core lo permite). Al guardar
+@@ -75,6 +79,7 @@ class CatalogProductForm extends ConsumerStatefulWidget {
+     this.initialName,
+     this.initialVat,
+     this.initialSectionId,
++    this.initialPriceCents,
+   });
+ 
+   /// El producto que se edita, o `null` para uno nuevo.
+@@ -89,6 +94,9 @@ class CatalogProductForm extends ConsumerStatefulWidget {
+   /// Seccion con que arranca uno nuevo.
+   final String? initialSectionId;
+ 
++  /// Precio (en bolivares) con que arranca uno nuevo.
++  final int? initialPriceCents;
++
+   @override
+   ConsumerState<CatalogProductForm> createState() => _CatalogProductFormState();
+ }
+@@ -99,6 +107,13 @@ class _CatalogProductFormState extends ConsumerState<CatalogProductForm> {
+     text: widget.product?.name ?? widget.initialName ?? '',
+   );
+   late final _code = TextEditingController(text: widget.product?.code ?? '');
++  late final _price = TextEditingController(
++    text: textOfCents(
++      widget.product?.priceCents ?? widget.initialPriceCents ?? 0,
++    ),
++  );
++  late CatalogCurrency _currency =
++      widget.product?.currency ?? CatalogCurrency.bolivares;
+   final _newSection = TextEditingController();
+   late VatRate _vat =
+       widget.product?.vat ?? widget.initialVat ?? VatRate.general;
+@@ -115,6 +130,7 @@ class _CatalogProductFormState extends ConsumerState<CatalogProductForm> {
+   void dispose() {
+     _name.dispose();
+     _code.dispose();
++    _price.dispose();
+     _newSection.dispose();
+     super.dispose();
+   }
+@@ -150,6 +166,8 @@ class _CatalogProductFormState extends ConsumerState<CatalogProductForm> {
+     _editing = existing;
+     _name.text = existing.name;
+     _code.text = existing.code ?? '';
++    _price.text = textOfCents(existing.priceCents ?? 0);
++    _currency = existing.currency;
+     _vat = existing.vat;
+     _section = existing.sectionId ?? catalogNoSection;
+     _duplicate = null;
+@@ -190,6 +208,10 @@ class _CatalogProductFormState extends ConsumerState<CatalogProductForm> {
+             vat: _vat,
+             sectionId: _sectionId,
+             code: code.isEmpty ? null : code,
++            priceCents: centsOfText(_price.text) > 0
++                ? centsOfText(_price.text)
++                : null,
++            currency: _currency,
+           ),
+           id: _editing?.id,
+           newSectionName: _section == catalogNewSection
+@@ -242,6 +264,35 @@ class _CatalogProductFormState extends ConsumerState<CatalogProductForm> {
+           },
+           onRetry: () {},
+         ),
++        CatalogSelectField(
++          fieldKey: 'catalog_product_currency',
++          label: 'Moneda del precio',
++          placeholder: 'Elige la moneda',
++          options: [
++            for (final c in CatalogCurrency.values)
++              CatalogOption(code: c.code, label: c.label),
++          ],
++          value: CatalogOption(code: _currency.code, label: _currency.label),
++          onChanged: (option) {
++            _currency =
++                CatalogCurrency.fromCode(option.code) ??
++                CatalogCurrency.bolivares;
++            _edited();
++          },
++          onRetry: () {},
++        ),
++        AppTextField(
++          key: const Key('catalog_product_price'),
++          label: 'Precio sin IVA, en ${_currency.symbol} (opcional)',
++          hint: '0,00',
++          helperText: _currency == CatalogCurrency.bolivares
++              ? 'Así sale listo en tus facturas.'
++              : 'Se pasa a bolívares con la tasa BCV del día al facturar.',
++          keyboardType: TextInputType.number,
++          inputFormatters: const [CentsInputFormatter()],
++          controller: _price,
++          onChanged: (_) => _edited(),
++        ),
+         CatalogSelectField(
+           fieldKey: 'catalog_product_section',
+           label: 'Sección',
+diff --git a/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart b/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
+index 11c2694..0e938b1 100644
+--- a/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
++++ b/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
+@@ -31,16 +31,18 @@ class ContingencyItemDraft {
+       price = TextEditingController();
+ 
+   /// Crea el item con un producto de Mi catalogo: su nombre, su alicuota y
+-  /// la cantidad; el precio queda vacio (el catalogo no lleva precios).
++  /// la cantidad. El precio es el que el producto guarda, ya en bolivares
++  /// ([priceCents]); vacio si no lo guarda o no hay tasa para pasarlo.
+   ContingencyItemDraft.fromCatalog({
+     required this.id,
+     required String description,
+     required this.vat,
+     required this.origin,
+     int quantity = 1,
++    int? priceCents,
+   }) : description = TextEditingController(text: description),
+        quantity = TextEditingController(text: '$quantity'),
+-       price = TextEditingController(),
++       price = TextEditingController(text: textOfCents(priceCents ?? 0)),
+        showsQuantity = quantity != 1;
+ 
+   /// Crea el item con lo que leyo el OCR.
+diff --git a/test/features/invoicing/data/catalog_repository_impl_test.dart b/test/features/invoicing/data/catalog_repository_impl_test.dart
+index 5228b03..d287eae 100644
+--- a/test/features/invoicing/data/catalog_repository_impl_test.dart
++++ b/test/features/invoicing/data/catalog_repository_impl_test.dart
+@@ -6,6 +6,7 @@ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/core/network/error_interceptor.dart';
+ import 'package:seniat/core/network/retry_interceptor.dart';
+ import 'package:seniat/features/invoicing/data/catalog_repository_impl.dart';
++import 'package:seniat/features/invoicing/data/dtos/catalog_dto.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ 
+@@ -52,6 +53,8 @@ Map<String, dynamic> _catalogJson() => {
+       'codigo': 'VIV-CAF',
+       'usos': 4,
+       'ultimoUso': '2026-11-23T10:00:00-04:00',
++      'precio': 4.5,
++      'moneda': 'USD',
+     },
+     {
+       'id': 'p2',
+@@ -61,6 +64,8 @@ Map<String, dynamic> _catalogJson() => {
+       'codigo': null,
+       'usos': 0,
+       'ultimoUso': null,
++      // Sin moneda: bolivares.
++      'precio': 1250,
+     },
+     {
+       'id': 'p3',
+@@ -115,6 +120,13 @@ void main() {
+       expect(coffee.code, 'VIV-CAF');
+       expect(coffee.uses, 4);
+       expect(coffee.lastUsedAt, DateTime.parse('2026-11-23T14:00:00Z'));
++      expect(coffee.priceCents, 450);
++      expect(coffee.currency, CatalogCurrency.dollars);
++      expect(catalog.products[1].priceCents, 125000);
++      expect(catalog.products[1].currency, CatalogCurrency.bolivares);
++      // Los de antes no traen precio.
++      expect(catalog.products[2].priceCents, isNull);
++      expect(catalog.products[2].currency, CatalogCurrency.bolivares);
+       expect(catalog.products[1].vat, VatRate.additional);
+       expect(catalog.products[1].code, isNull);
+       expect(catalog.products[2].sectionId, isNull);
+@@ -190,6 +202,68 @@ void main() {
+       },
+     );
+ 
++    test('createProduct sends the price with its currency', () async {
++      const path = '/api/invoicing/catalog/products';
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          path,
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer(
++        (_) async => _ok({
++          'id': 'p9',
++          'nombre': 'Asesoría',
++          'alicuota': 'G',
++          'seccionId': null,
++          'codigo': null,
++          'usos': 0,
++          'precio': 10,
++          'moneda': 'EUR',
++        }, path),
++      );
++
++      final product = _valueOf(
++        await repository.createProduct(
++          const CatalogProductDraft(
++            name: 'Asesoría',
++            vat: VatRate.general,
++            priceCents: 1000,
++            currency: CatalogCurrency.euros,
++          ),
++        ),
++      );
++
++      expect(product.priceCents, 1000);
++      expect(product.currency, CatalogCurrency.euros);
++      final captured = verify(
++        () => dio.post<Map<String, dynamic>>(
++          path,
++          data: captureAny(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).captured;
++      expect(captured.single, {
++        'nombre': 'Asesoría',
++        'alicuota': 'G',
++        'seccionId': null,
++        'precio': 10.0,
++        'moneda': 'EUR',
++      });
++    });
++
++    test('a product without price sends neither price nor currency', () {
++      final body = CatalogDto.productBody(
++        const CatalogProductDraft(
++          name: 'Flete',
++          vat: VatRate.general,
++          currency: CatalogCurrency.dollars,
++        ),
++      );
++      expect(body.containsKey('precio'), isFalse);
++      expect(body.containsKey('moneda'), isFalse);
++    });
++
+     test('createCombo writes whole quantities without decimals', () async {
+       const path = '/api/invoicing/catalog/combos';
+       when(
+diff --git a/test/features/invoicing/domain/catalog_logic_test.dart b/test/features/invoicing/domain/catalog_logic_test.dart
+index b1c9e3e..d666910 100644
+--- a/test/features/invoicing/domain/catalog_logic_test.dart
++++ b/test/features/invoicing/domain/catalog_logic_test.dart
+@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
+ import 'package:seniat/features/invoicing/domain/catalog_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/catalog.dart';
+ import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/entities/exchange_rate.dart';
+ 
+ CatalogProduct _p(
+   String id,
+@@ -20,6 +21,110 @@ CatalogProduct _p(
+ );
+ 
+ void main() {
++  group('precio del producto', () {
++    ExchangeRate? rates(String currency) => switch (currency) {
++      'USD' => ExchangeRate(rate: 650, valueDate: DateTime(2026, 12, 18)),
++      'EUR' => ExchangeRate(
++        currency: 'EUR',
++        rate: 700.5,
++        valueDate: DateTime(2026, 12, 18),
++      ),
++      _ => null,
++    };
++    ExchangeRate? none(String currency) => null;
++
++    CatalogProduct priced(int? cents, CatalogCurrency currency) =>
++        CatalogProduct(
++          id: 'x',
++          name: 'X',
++          vat: VatRate.general,
++          uses: 0,
++          priceCents: cents,
++          currency: currency,
++        );
++
++    test('the label shows the symbol and the amount, or nothing', () {
++      expect(
++        catalogPriceLabel(priced(150000, CatalogCurrency.bolivares)),
++        'Bs. 1.500,00',
++      );
++      expect(
++        catalogPriceLabel(priced(450, CatalogCurrency.dollars)),
++        r'US$ 4,50',
++      );
++      expect(catalogPriceLabel(priced(1000, CatalogCurrency.euros)), '€ 10,00');
++      expect(catalogPriceLabel(priced(null, CatalogCurrency.dollars)), isNull);
++      expect(catalogPriceLabel(priced(0, CatalogCurrency.dollars)), isNull);
++    });
++
++    test('the detail adds the price at the end', () {
++      const catalog = Catalog(
++        sections: [CatalogSection(id: 's1', name: 'Víveres', order: 1)],
++        products: [],
++        combos: [],
++      );
++      const withPrice = CatalogProduct(
++        id: 'x',
++        name: 'X',
++        vat: VatRate.exempt,
++        uses: 0,
++        sectionId: 's1',
++        priceCents: 450,
++        currency: CatalogCurrency.dollars,
++      );
++      expect(productDetail(catalog, withPrice), r'Víveres, Exento, US$ 4,50');
++      expect(
++        productDetail(catalog, priced(null, CatalogCurrency.bolivares)),
++        'Sin sección, 16 %',
++      );
++    });
++
++    test('bolivares go as they are, with no rate needed', () {
++      expect(
++        catalogPriceInBolivares(
++          priced(2500, CatalogCurrency.bolivares),
++          none,
++        ),
++        2500,
++      );
++    });
++
++    test('dollars and euros are converted at the BCV rate of the day', () {
++      // US$ 10,00 a 650 = Bs. 6.500,00; € 10,00 a 700,5 = Bs. 7.005,00.
++      expect(
++        catalogPriceInBolivares(priced(1000, CatalogCurrency.dollars), rates),
++        650000,
++      );
++      expect(
++        catalogPriceInBolivares(priced(1000, CatalogCurrency.euros), rates),
++        700500,
++      );
++    });
++
++    test('rounds to the cent', () {
++      // 1 céntimo de dólar a 650,5 son 650,5 céntimos de bolívar → 651.
++      final rate = ExchangeRate(rate: 650.5, valueDate: DateTime(2026, 12, 18));
++      expect(
++        catalogPriceInBolivares(
++          priced(1, CatalogCurrency.dollars),
++          (_) => rate,
++        ),
++        651,
++      );
++    });
++
++    test('without a price, or without a rate for the foreign one, null', () {
++      expect(
++        catalogPriceInBolivares(priced(null, CatalogCurrency.dollars), rates),
++        isNull,
++      );
++      expect(
++        catalogPriceInBolivares(priced(1000, CatalogCurrency.dollars), none),
++        isNull,
++      );
++    });
++  });
++
+   group('CatalogIndex.search', () {
+     final catalog = Catalog(
+       sections: const [CatalogSection(id: 's1', name: 'Víveres', order: 1)],
+diff --git a/test/features/invoicing/presentation/document_wizard_catalog_test.dart b/test/features/invoicing/presentation/document_wizard_catalog_test.dart
+index 41fa14c..31ca819 100644
+--- a/test/features/invoicing/presentation/document_wizard_catalog_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_catalog_test.dart
+@@ -97,6 +97,7 @@ Future<void> _pump(
+   bool quick = false,
+   Size size = const Size(400, 6000),
+   double textScale = 1,
++  Catalog catalog = _catalog,
+ }) async {
+   tester.view.physicalSize = size;
+   tester.view.devicePixelRatio = 1;
+@@ -125,7 +126,7 @@ Future<void> _pump(
+   ).thenAnswer((_) async => const Success(_client));
+   when(
+     () => _catalogRepository.catalog(),
+-  ).thenAnswer((_) async => const Success(_catalog));
++  ).thenAnswer((_) async => Success(catalog));
+   final biometrics = _MockBiometrics();
+   when(
+     biometrics.availability,
+@@ -217,6 +218,162 @@ void main() {
+     _catalogRepository = _MockCatalog();
+   });
+ 
++  group('precio guardado', () {
++    const priced = Catalog(
++      sections: [],
++      products: [
++        CatalogProduct(
++          id: 'b1',
++          name: 'Cuaderno rayado',
++          vat: VatRate.general,
++          uses: 0,
++          priceCents: 1250,
++        ),
++        CatalogProduct(
++          id: 'd1',
++          name: 'Diseño de logo',
++          vat: VatRate.general,
++          uses: 0,
++          priceCents: 1000,
++          currency: CatalogCurrency.dollars,
++        ),
++        CatalogProduct(
++          id: 'e1',
++          name: 'Equipo importado',
++          vat: VatRate.general,
++          uses: 0,
++          priceCents: 1000,
++          currency: CatalogCurrency.euros,
++        ),
++        CatalogProduct(
++          id: 'n1',
++          name: 'Nota sin precio',
++          vat: VatRate.general,
++          uses: 0,
++        ),
++      ],
++      combos: [],
++    );
++
++    testWidgets('the suggestion shows the price with its currency', (
++      tester,
++    ) async {
++      await _pump(tester, catalog: priced);
++      await _toItems(tester);
++
++      await _enter(tester, 'contingency_item_description_0', 'cu');
++      expect(find.text('Sin sección, 16 %, Bs. 12,50'), findsOneWidget);
++      await _enter(tester, 'contingency_item_description_0', 'di');
++      expect(find.text(r'Sin sección, 16 %, US$ 10,00'), findsOneWidget);
++    });
++
++    testWidgets('a price in bolivares fills the line as it is', (tester) async {
++      await _pump(tester, catalog: priced);
++      await _toItems(tester);
++
++      await _enter(tester, 'contingency_item_description_0', 'cu');
++      await tester.tap(find.text('Sin sección, 16 %, Bs. 12,50'));
++      await tester.pumpAndSettle();
++
++      expect(
++        _field(tester, 'contingency_item_price_0').controller!.text,
++        '12,50',
++      );
++    });
++
++    testWidgets('a price in dollars is converted at the BCV rate', (
++      tester,
++    ) async {
++      await _pump(tester, catalog: priced);
++      await _toItems(tester);
++
++      await _enter(tester, 'contingency_item_description_0', 'di');
++      await tester.tap(find.text(r'Sin sección, 16 %, US$ 10,00'));
++      await tester.pumpAndSettle();
++
++      // US\$ 10,00 a Bs. 650 = Bs. 6.500,00.
++      expect(
++        _field(tester, 'contingency_item_price_0').controller!.text,
++        '6.500,00',
++      );
++    });
++
++    testWidgets('without a rate for its currency the price is left to type', (
++      tester,
++    ) async {
++      await _pump(tester, catalog: priced);
++      await _toItems(tester);
++
++      await _enter(tester, 'contingency_item_description_0', 'eq');
++      await tester.tap(find.text('Sin sección, 16 %, € 10,00'));
++      await tester.pumpAndSettle();
++
++      expect(
++        _field(tester, 'contingency_item_description_0').controller!.text,
++        'Equipo importado',
++      );
++      expect(_field(tester, 'contingency_item_price_0').controller!.text, '');
++    });
++
++    testWidgets('a product without price leaves the typed price alone', (
++      tester,
++    ) async {
++      await _pump(tester, catalog: priced);
++      await _toItems(tester);
++
++      await _enter(tester, 'contingency_item_price_0', '1500');
++      await _enter(tester, 'contingency_item_description_0', 'no');
++      await tester.tap(find.text('Sin sección, 16 %'));
++      await tester.pumpAndSettle();
++
++      expect(
++        _field(tester, 'contingency_item_price_0').controller!.text,
++        '15,00',
++      );
++    });
++
++    testWidgets('«Guardar en mi catálogo» keeps the typed price', (
++      tester,
++    ) async {
++      await _pump(tester);
++      await _toItems(tester);
++      when(() => _catalogRepository.createProduct(any())).thenAnswer(
++        (_) async => const Success(
++          CatalogProduct(
++            id: 'p9',
++            name: 'Asesoría contable',
++            vat: VatRate.general,
++            uses: 0,
++            priceCents: 150000,
++          ),
++        ),
++      );
++
++      await _enter(tester, 'contingency_item_price_0', '150000');
++      await _enter(
++        tester,
++        'contingency_item_description_0',
++        'Asesoría contable',
++      );
++      await _tap(tester, 'catalog_save_0');
++      expect(
++        _field(tester, 'catalog_product_price').controller!.text,
++        '1.500,00',
++      );
++      await _tap(tester, 'catalog_product_save');
++
++      final sent =
++          verify(
++                () => _catalogRepository.createProduct(captureAny()),
++              ).captured.single
++              as CatalogProductDraft;
++      expect(sent.priceCents, 150000);
++      expect(sent.currency, CatalogCurrency.bolivares);
++      await tester.pump(const Duration(seconds: 4));
++      await tester.pumpAndSettle();
++    });
++  });
++
+   group('suggestions', () {
+     testWidgets('start at two letters and a product fills name and rate', (
+       tester,
+-- 
+2.56.1.windows.1
+

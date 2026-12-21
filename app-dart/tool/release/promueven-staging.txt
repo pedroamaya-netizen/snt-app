@@ -1,0 +1,5 @@
+# Quienes pueden promover una version de dev a staging (job promover-staging).
+# Un usuario de GitLab por linea (el login, $GITLAB_USER_LOGIN), no el nombre.
+# Para sumar a alguien: un MR que lo agregue aca. Lista vacia = nadie promueve.
+#
+ezequiel3dlink    # Ezequiel Frias

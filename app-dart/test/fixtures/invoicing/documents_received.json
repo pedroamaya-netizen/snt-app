@@ -1,0 +1,176 @@
+[
+  {
+    "id": "f309cc30-24a0-4702-966d-4d9097a92b07",
+    "tipo": "FACTURA",
+    "tipoEtiqueta": "Factura",
+    "numero": "000006",
+    "numeroControl": "00000006",
+    "leyendaControl": "Nº de Control 00000006",
+    "estado": "EMITIDO",
+    "fechaEmision": "2026-10-27T12:43:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "J-40345678-9",
+      "nombre": "EDITORIAL CARABOBO C.A.",
+      "domicilio": "AV. BOLÍVAR NORTE, EDIF. CARABOBO, PISO 2, VALENCIA, CARABOBO",
+      "correo": "ventas@editorialcarabobo.example.test",
+      "telefono": "(0241) 555-3412",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Libros técnicos de diseño",
+        "cantidad": 2,
+        "precio": 4200,
+        "alicuota": "E",
+        "alicuotaEtiqueta": "Exento (E)",
+        "monto": 8400
+      },
+      {
+        "linea": 2,
+        "descripcion": "Impresión de portafolio",
+        "cantidad": 1,
+        "precio": 18350,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 18350
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "DIVISAS",
+    "medioPago": "Transferencia en divisas",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": "Banesco",
+    "tasaBcv": 650,
+    "equivalenteDivisas": 47.04,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 18350,
+      "baseReducida": 0,
+      "montoExento": 8400,
+      "ivaGeneral": 2936,
+      "ivaReducida": 0,
+      "ivaTotal": 2936,
+      "subtotal": 26750,
+      "total": 29686,
+      "igtf": 890.58,
+      "totalPagar": 30576.58
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": "fc4a5a47-e24e-412b-bf6a-9a8a877ebde3",
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-C8B56002",
+      "firmante": "EDITORIAL CARABOBO C.A.",
+      "metodo": "PIN",
+      "fecha": "2026-10-27T12:43:00-04:00"
+    },
+    "huella": "77A829F7D0747EE8E720879C80DD0412B3EB1B92027D8D6D3A240C9A3FE755EE",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000006&rif=J-40345678-9",
+    "acuse": {
+      "id": "AC-2026-000000069",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-27T12:43:00-04:00",
+      "huellaDocumento": "77A829F7D0747EE8E720879C80DD0412B3EB1B92027D8D6D3A240C9A3FE755EE"
+    }
+  },
+  {
+    "id": "30caf4ee-662b-42db-811b-ee2284fd3832",
+    "tipo": "FACTURA",
+    "tipoEtiqueta": "Factura",
+    "numero": "000006",
+    "numeroControl": "00000006",
+    "leyendaControl": "Nº de Control 00000006",
+    "estado": "EMITIDO",
+    "fechaEmision": "2026-10-23T10:20:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "J-30234876-9",
+      "nombre": "SEGUROS LA FORTALEZA C.A.",
+      "domicilio": "AV. URDANETA, TORRE FINANCIERA PISO 8, LOCAL 8-B, EL SILENCIO, LIBERTADOR, DISTRITO CAPITAL",
+      "correo": "facturacion@seguroslafortaleza.example.test",
+      "telefono": "(0212) 555-5656",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Póliza de responsabilidad civil profesional (cuota)",
+        "cantidad": 1,
+        "precio": 38799,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 38799
+      },
+      {
+        "linea": 2,
+        "descripcion": "Gastos de emisión de póliza",
+        "cantidad": 2,
+        "precio": 9048,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 18096
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Efectivo",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": null,
+    "tasaBcv": 650,
+    "equivalenteDivisas": 101.54,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 56895,
+      "baseReducida": 0,
+      "montoExento": 0,
+      "ivaGeneral": 9103.2,
+      "ivaReducida": 0,
+      "ivaTotal": 9103.2,
+      "subtotal": 56895,
+      "total": 65998.2,
+      "igtf": 0,
+      "totalPagar": 65998.2
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": "d1334ff2-32e5-4b77-9c02-59fa0db260dd",
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-D994A6CA",
+      "firmante": "SEGUROS LA FORTALEZA C.A.",
+      "metodo": "PIN",
+      "fecha": "2026-10-23T10:20:00-04:00"
+    },
+    "huella": "30661F4EB5027931533F5386307D1C7BED946500521844180D20C661B26DD8DC",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000006&rif=J-30234876-9",
+    "acuse": {
+      "id": "AC-2026-000000068",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-23T10:20:00-04:00",
+      "huellaDocumento": "30661F4EB5027931533F5386307D1C7BED946500521844180D20C661B26DD8DC"
+    }
+  }
+]

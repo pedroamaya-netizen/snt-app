@@ -1,0 +1,28 @@
+# Linter del proyecto. Se incluye la variante versionada de very_good_analysis (en vez de
+# `analysis_options.yaml`) para que un `pub upgrade` no cambie el set de reglas sin que lo decidamos.
+include: package:very_good_analysis/analysis_options.10.3.0.yaml
+
+analyzer:
+  exclude:
+    # Codigo generado por json_serializable / retrofit / riverpod_generator. No se edita a mano y
+    # no cumple `public_member_api_docs` ni `lines_longer_than_80_chars`: analizarlo seria ruido.
+    - "**/*.g.dart"
+    # Codigo generado por freezed. Mismo motivo.
+    - "**/*.freezed.dart"
+    # Artefactos de build y codigo nativo: no es Dart del proyecto. Este bloque lo
+    # mantiene `flutter analyze`, que lo reescribe completo en cada corrida (incluye
+    # plataformas que no usamos). No editarlo a mano: se revierte solo.
+    - build/**
+    - android/**
+    - ios/**
+    - web/**
+    - windows/**
+    - macos/**
+    - linux/**
+
+  errors:
+    # freezed genera constructores factory a partir de los que declaramos, y los `@JsonKey` /
+    # `@Default` quedan aplicados sobre parametros del factory. El analyzer lo marca como target
+    # invalido aunque el generador lo soporta explicitamente. Es un falso positivo conocido del
+    # combo freezed + json_serializable.
+    invalid_annotation_target: ignore

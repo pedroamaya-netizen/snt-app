@@ -1,0 +1,2247 @@
+From 5533d9bdd5fcf4378e0bf2fa41502221f42e97ff Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 13:07:47 -0400
+Subject: [PATCH] =?UTF-8?q?Retenci=C3=B3n=20de=20ISLR=20sobre=20un=20docum?=
+ =?UTF-8?q?ento=20recibido,=20con=20c=C3=A1lculo=20del=20core=20y=20firma?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Botón «Retención de ISLR» en la factura recibida (solo si el core la ofrece),
+pantalla con concepto, porcentaje, cálculo (base, sustraendo, retenido) y firma
+con SignSheet. El core decide y calcula; contrato propuesto bajo
+/api/invoicing/withholdings/islr, por acordar.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  29 +
+ lib/core/router/invoicing_routes.dart         |  39 ++
+ .../data/dtos/islr_withholding_dto.dart       |  68 +++
+ .../invoicing/data/islr_withholding_api.dart  | 135 +++++
+ .../domain/entities/islr_withholding.dart     | 170 ++++++
+ .../domain/islr_withholding_repository.dart   |  37 ++
+ .../invoicing/domain/withholding_logic.dart   |  46 ++
+ .../islr_withholding_notifier.dart            | 180 ++++++
+ .../islr_withholding_notifier.g.dart          | 364 +++++++++++
+ .../screens/invoice_document_screen.dart      |  18 +
+ .../screens/islr_withholding_screen.dart      | 340 +++++++++++
+ .../screens/withholding_screen.dart           |   3 +-
+ .../invoicing/islr_withholding_test.dart      | 566 ++++++++++++++++++
+ .../invoice_document_screen_test.dart         |  32 +
+ 14 files changed, 2026 insertions(+), 1 deletion(-)
+ create mode 100644 lib/features/invoicing/data/dtos/islr_withholding_dto.dart
+ create mode 100644 lib/features/invoicing/data/islr_withholding_api.dart
+ create mode 100644 lib/features/invoicing/domain/entities/islr_withholding.dart
+ create mode 100644 lib/features/invoicing/domain/islr_withholding_repository.dart
+ create mode 100644 lib/features/invoicing/presentation/islr_withholding_notifier.dart
+ create mode 100644 lib/features/invoicing/presentation/islr_withholding_notifier.g.dart
+ create mode 100644 lib/features/invoicing/presentation/screens/islr_withholding_screen.dart
+ create mode 100644 test/features/invoicing/islr_withholding_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index afc09eb..46bd987 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2406,3 +2406,32 @@ si la cuenta no percibe IGTF (`NO_PERCIBE_IGTF`) o si el core no publica el serv
+     divisas); mientras no se acuerde, la planilla trae lo que el core ya calculó.
+ - Archivos: `domain/entities/igtf_declaration.dart`, ampliaciones en los archivos de declaraciones de C2/C3 y
+   `presentation/widgets/igtf_declaration_card.dart`. Pruebas: `igtf_declaration_test.dart`.
++
++## Retención de ISLR sobre un documento recibido (C5, 19/12/2026)
++
++En el detalle de una factura **recibida** aparece «Retención de ISLR» (Decreto 1.808) y abre `IslrWithholdingScreen`:
++el contribuyente elige el **concepto** y el **porcentaje** que ofrece el core (honorarios 053, contratistas 055, fletes
++071...), la pantalla muestra el **cálculo que devuelve el core** (base sin IVA, porcentaje, retención bruta, sustraendo
++y retenido) y firma con la hoja compartida (`SignSheet`). Emitido, muestra el comprobante (número `AAAAMM-000000`).
++**La app no calcula nada ni decide quién retiene**: el botón solo sale si el core responde para ese documento
++(`islrAvailableProvider`); sin servicio (404), sin designación (`NO_ES_AGENTE_RETENCION_ISLR`) o con el documento
++«no aplica», no hay botón o la pantalla lo explica.
++
++- **Lo que se firma** (`islrWithholdingSigningIntent`): `RETENCION_ISLR`, `documento`, `concepto`, `porcentaje`,
++  `retenido` (céntimos) y `llave`. Si el cálculo cambió, el core rechaza con `MONTO_DESACTUALIZADO`.
++- **⚠ Contrato propuesto, por acordar con Guillermo y Teo** (`IslrWithholdingPaths`):
++  - `GET /api/invoicing/withholdings/islr/documents/{id}` → `{ documentoId, estado: PENDIENTE|EMITIDO|NO_APLICA,
++    documento: { numero }, beneficiario: { rif, nombre }, conceptos: [{ codigo, descripcion, porcentajes }],
++    comprobante?, motivo? }`.
++  - `GET .../documents/{id}/calculation?concepto=&porcentaje=` → `{ base, porcentaje, bruto, sustraendo, retenido }`.
++  - `POST /api/invoicing/withholdings/islr` con `Idempotency-Key`: `{ documentoId, concepto, porcentaje, retenido (Bs.),
++    pin | firmaDispositivo }` → `{ id, numero, fechaEmision, concepto, beneficiario, base, porcentaje, bruto,
++    sustraendo, retenido }`. Códigos: `RETENCION_YA_EMITIDA`, `MONTO_DESACTUALIZADO`, `CONCEPTO_NO_VALIDO`.
++  - El **sustraendo** (83,3334 UT × %, solo persona natural residente al 1 % o 3 %) y la UT los pone el core.
++- **No incluido todavía:** PDF/XML del comprobante de ISLR (hoy se muestra en pantalla), listado de comprobantes
++  emitidos/recibidos y la vista del proveedor; dependen del contrato de arriba. La **declaración definitiva y
++  estimada de renta** no está en esta fase (C5b).
++- Archivos: `domain/entities/islr_withholding.dart`, `domain/islr_withholding_repository.dart`,
++  `data/islr_withholding_api.dart`, `data/dtos/islr_withholding_dto.dart`, `presentation/islr_withholding_notifier.dart`,
++  `presentation/screens/islr_withholding_screen.dart`, la ruta `/facturas/documento/:id/retencion-islr` y el botón en
++  `invoice_document_screen.dart`. Pruebas: `islr_withholding_test.dart` y `invoice_document_screen_test.dart`.
+diff --git a/lib/core/router/invoicing_routes.dart b/lib/core/router/invoicing_routes.dart
+index 096523e..f4ea8c4 100644
+--- a/lib/core/router/invoicing_routes.dart
++++ b/lib/core/router/invoicing_routes.dart
+@@ -7,6 +7,7 @@ import 'package:seniat/core/device/device_providers.dart';
+ import 'package:seniat/core/router/routes.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
+ import 'package:seniat/features/invoicing/domain/proforma_qr.dart';
++import 'package:seniat/features/invoicing/presentation/islr_withholding_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/catalog_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/contingency_new_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/contingency_screen.dart';
+@@ -20,6 +21,7 @@ import 'package:seniat/features/invoicing/presentation/screens/invoice_new_scree
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_books_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_certificate_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_screen.dart';
++import 'package:seniat/features/invoicing/presentation/screens/islr_withholding_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/my_code_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/note_qr_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/note_screen.dart';
+@@ -132,6 +134,9 @@ abstract final class InvoicingRoutes {
+   /// Comprobante de retencion de un documento.
+   static const withholding = '/facturas/documento/:id/retencion';
+ 
++  /// Comprobante de retencion de ISLR de un documento recibido.
++  static const islrWithholding = '/facturas/documento/:id/retencion-islr';
++
+   /// Comprobantes de retencion pendientes (uno por uno).
+   static const withholdingBatch = '/facturas/retenciones';
+ 
+@@ -211,6 +216,10 @@ abstract final class InvoicingRoutes {
+   /// Ruta del comprobante de retencion del documento [id].
+   static String withholdingPath(String id) => '${documentPath(id)}/retencion';
+ 
++  /// Ruta de la retencion de ISLR del documento [id].
++  static String islrWithholdingPath(String id) =>
++      '${documentPath(id)}/retencion-islr';
++
+   /// Ruta del comprobante de retencion [id].
+   static String withholdingVoucherPath(String id) =>
+       '/facturas/retenciones/comprobante/${Uri.encodeComponent(id)}';
+@@ -227,11 +236,34 @@ abstract final class InvoicingRoutes {
+     bool fromQr = false,
+   }) {
+     final canPop = context.canPop();
++    // El boton de ISLR solo sale si el core ofrece la retencion para el
++    // documento (cuenta designada, servicio publicado).
++    return Consumer(
++      builder: (context, ref, _) => _documentView(
++        context,
++        id,
++        fromQr: fromQr,
++        canPop: canPop,
++        islr: ref.watch(islrAvailableProvider(id)).value ?? false,
++      ),
++    );
++  }
++
++  static Widget _documentView(
++    BuildContext context,
++    String id, {
++    required bool fromQr,
++    required bool canPop,
++    required bool islr,
++  }) {
+     return InvoiceDocumentScreen(
+       key: fromQr ? ValueKey(id) : null,
+       documentId: id,
+       fromQr: fromQr,
+       onBack: canPop ? context.pop : () => context.go(Routes.home),
++      onIslrWithholding: islr
++          ? () => unawaited(context.push(islrWithholdingPath(id)))
++          : null,
+       onCreditNote: () =>
+           unawaited(context.push(notePath(id, NoteKind.credit))),
+       onDebitNote: () => unawaited(context.push(notePath(id, NoteKind.debit))),
+@@ -509,6 +541,13 @@ abstract final class InvoicingRoutes {
+         onCertificate: () => unawaited(context.push(certificate)),
+       ),
+     ),
++    GoRoute(
++      path: islrWithholding,
++      builder: (context, state) => IslrWithholdingScreen(
++        documentId: state.pathParameters['id']!,
++        onBack: context.canPop() ? context.pop : null,
++      ),
++    ),
+     GoRoute(
+       path: withholding,
+       builder: (context, state) => WithholdingScreen(
+diff --git a/lib/features/invoicing/data/dtos/islr_withholding_dto.dart b/lib/features/invoicing/data/dtos/islr_withholding_dto.dart
+new file mode 100644
+index 0000000..df9ef26
+--- /dev/null
++++ b/lib/features/invoicing/data/dtos/islr_withholding_dto.dart
+@@ -0,0 +1,68 @@
++import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++
++/// Traduccion de las respuestas de la retencion de ISLR a entidades.
++abstract final class IslrWithholdingDto {
++  /// `{ documentoId, estado: PENDIENTE|EMITIDO|NO_APLICA, documento?:
++  /// { numero }, beneficiario: { rif, nombre }, conceptos: [{ codigo,
++  /// descripcion, porcentajes }], comprobante?, motivo? }`.
++  static IslrWithholdingState state(Map<String, dynamic> json) {
++    final raw = json['comprobante'];
++    return IslrWithholdingState(
++      documentId: json['documentoId']! as String,
++      status: switch (json['estado']) {
++        'EMITIDO' => IslrStatus.issued,
++        'PENDIENTE' => IslrStatus.pending,
++        _ => IslrStatus.notApplicable,
++      },
++      beneficiary: party(json['beneficiario']! as Map<String, dynamic>),
++      documentNumber:
++          (json['documento'] as Map<String, dynamic>?)?['numero'] as String?,
++      concepts: [
++        for (final item in (json['conceptos'] as List<dynamic>?) ?? const [])
++          IslrConcept(
++            code: (item as Map<String, dynamic>)['codigo']! as String,
++            description: item['descripcion']! as String,
++            percentages: [
++              for (final p in item['porcentajes']! as List<dynamic>)
++                (p as num).toInt(),
++            ],
++          ),
++      ],
++      voucher: raw is Map<String, dynamic> ? voucher(raw) : null,
++      reason: json['motivo'] as String?,
++    );
++  }
++
++  /// `{ base, porcentaje, bruto, sustraendo, retenido }` (bolivares).
++  static IslrCalculation calculation(Map<String, dynamic> json) =>
++      IslrCalculation(
++        baseCents: centsOf(json['base']),
++        percentage: (json['porcentaje']! as num).toInt(),
++        grossCents: centsOf(json['bruto']),
++        subtrahendCents: centsOf(json['sustraendo']),
++        withheldCents: centsOf(json['retenido']),
++      );
++
++  /// `{ id, numero, fechaEmision, concepto: { codigo, descripcion },
++  /// beneficiario, base, porcentaje, bruto, sustraendo, retenido }`.
++  static IslrVoucher voucher(Map<String, dynamic> json) {
++    final concept = json['concepto']! as Map<String, dynamic>;
++    return IslrVoucher(
++      id: json['id']! as String,
++      number: json['numero']! as String,
++      issuedAt: DateTime.parse(json['fechaEmision']! as String),
++      conceptCode: concept['codigo']! as String,
++      conceptDescription: concept['descripcion']! as String,
++      calculation: calculation(json),
++      beneficiary: party(json['beneficiario']! as Map<String, dynamic>),
++    );
++  }
++
++  /// `{ rif, nombre }`.
++  static WithholdingParty party(Map<String, dynamic> json) => WithholdingParty(
++    taxId: ((json['rif'] as String?) ?? '').replaceAll('-', ''),
++    name: (json['nombre'] as String?) ?? '',
++  );
++}
+diff --git a/lib/features/invoicing/data/islr_withholding_api.dart b/lib/features/invoicing/data/islr_withholding_api.dart
+new file mode 100644
+index 0000000..566ef75
+--- /dev/null
++++ b/lib/features/invoicing/data/islr_withholding_api.dart
+@@ -0,0 +1,135 @@
++import 'package:dio/dio.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/data/dtos/islr_withholding_dto.dart';
++import 'package:seniat/features/invoicing/data/facturador_failure.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_withholding.dart';
++import 'package:seniat/features/invoicing/domain/islr_withholding_repository.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++
++/// Las rutas de la retencion de ISLR.
++///
++/// ⚠ **Propuestas, por acordar con el equipo del core** (C5): el core no
++/// publica todavia la retencion de ISLR. Estan juntas aqui para cambiarlas
++/// en un solo lugar.
++abstract final class IslrWithholdingPaths {
++  /// `POST` emite el comprobante.
++  static const vouchers = '/api/invoicing/withholdings/islr';
++
++  /// `GET` el estado del documento [id].
++  static String document(String id) => '$vouchers/documents/$id';
++
++  /// `GET ?concepto=&porcentaje=` el calculo del documento [id].
++  static String calculation(String id) => '${document(id)}/calculation';
++}
++
++/// [IslrWithholdingRepository] contra el core por el api-gateway.
++class IslrWithholdingApi implements IslrWithholdingRepository {
++  /// Crea el repositorio. El cliente ya trae la URL base y la sesion.
++  IslrWithholdingApi(this._dio);
++
++  final Dio _dio;
++
++  static final _validId = RegExp(r'^[A-Za-z0-9-]{1,64}$');
++  static final _validConcept = RegExp(r'^[A-Za-z0-9]{1,12}$');
++
++  static const _invalidId = ValidationFailure(
++    message: 'El documento no es válido.',
++  );
++  static const _invalidInput = ValidationFailure(
++    message: 'El concepto o el porcentaje no son válidos.',
++  );
++
++  @override
++  Future<Result<IslrWithholdingState?>> state(String documentId) async {
++    if (!_validId.hasMatch(documentId)) return const Error(_invalidId);
++    final result = await _send<Map<String, dynamic>, IslrWithholdingState?>(
++      () => _dio.get<Map<String, dynamic>>(
++        IslrWithholdingPaths.document(documentId),
++      ),
++      IslrWithholdingDto.state,
++    );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
++  @override
++  Future<Result<IslrCalculation>> calculate({
++    required String documentId,
++    required String concept,
++    required int percentage,
++  }) {
++    if (!_validId.hasMatch(documentId)) {
++      return Future.value(const Error(_invalidId));
++    }
++    if (!_validConcept.hasMatch(concept) || percentage <= 0) {
++      return Future.value(const Error(_invalidInput));
++    }
++    return _send<Map<String, dynamic>, IslrCalculation>(
++      () => _dio.get<Map<String, dynamic>>(
++        IslrWithholdingPaths.calculation(documentId),
++        queryParameters: {'concepto': concept, 'porcentaje': percentage},
++      ),
++      IslrWithholdingDto.calculation,
++    );
++  }
++
++  @override
++  Future<Result<IslrVoucher>> issue({
++    required String documentId,
++    required String concept,
++    required int percentage,
++    required int withheldCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) {
++    if (!_validId.hasMatch(documentId)) {
++      return Future.value(const Error(_invalidId));
++    }
++    if (!_validConcept.hasMatch(concept) || percentage <= 0) {
++      return Future.value(const Error(_invalidInput));
++    }
++    return _send<Map<String, dynamic>, IslrVoucher>(
++      () => _dio.post<Map<String, dynamic>>(
++        IslrWithholdingPaths.vouchers,
++        data: {
++          'documentoId': documentId,
++          'concepto': concept,
++          'porcentaje': percentage,
++          'retenido': withheldCents / 100,
++          ...switch (authorization) {
++            KeyAuthorization(:final key) => {'pin': key},
++            DeviceAuthorization(:final signature) => {
++              'firmaDispositivo': signature,
++            },
++          },
++        },
++        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
++      ),
++      IslrWithholdingDto.voucher,
++      failureOf: facturadorSigningFailure,
++    );
++  }
++
++  Future<Result<T>> _send<B, T>(
++    Future<Response<B>> Function() request,
++    T Function(B body) parse, {
++    Failure Function(DioException e) failureOf = facturadorFailure,
++  }) async {
++    try {
++      final data = (await request()).data;
++      if (data == null) return const Error(UnknownFailure());
++      return Success(parse(data));
++    } on DioException catch (e) {
++      return Error(failureOf(e));
++    } on FormatException catch (e) {
++      return Error(UnknownFailure(cause: e));
++      // Un campo ausente o de otro tipo salta como TypeError al castear.
++      // ignore: avoid_catching_errors, el JSON malformado no es un bug nuestro
++    } on TypeError catch (e) {
++      return Error(UnknownFailure(cause: e));
++    }
++  }
++}
+diff --git a/lib/features/invoicing/domain/entities/islr_withholding.dart b/lib/features/invoicing/domain/entities/islr_withholding.dart
+new file mode 100644
+index 0000000..4ba6c3b
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/islr_withholding.dart
+@@ -0,0 +1,170 @@
++// Los campos son todos final. No se usa @immutable porque domain es Dart
++// puro y package:meta no es dependencia directa del proyecto.
++// ignore_for_file: avoid_equals_and_hash_code_on_mutable_classes
++
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++
++/// Un concepto del Decreto 1.808 sobre el que se puede retener ISLR, con los
++/// porcentajes que el core permite para el.
++class IslrConcept {
++  /// Crea el concepto.
++  const IslrConcept({
++    required this.code,
++    required this.description,
++    required this.percentages,
++  });
++
++  /// El codigo del core (`053`, `055`, `071`...).
++  final String code;
++
++  /// El texto para mostrar.
++  final String description;
++
++  /// Los porcentajes de retencion permitidos para este concepto.
++  final List<int> percentages;
++}
++
++/// El calculo del core para un concepto y un porcentaje:
++/// `retenido = base × % − sustraendo`. La app solo lo muestra y lo firma.
++class IslrCalculation {
++  /// Crea el calculo.
++  const IslrCalculation({
++    required this.baseCents,
++    required this.percentage,
++    required this.grossCents,
++    required this.subtrahendCents,
++    required this.withheldCents,
++  });
++
++  /// La base sujeta a retencion (sin IVA), en centimos.
++  final int baseCents;
++
++  /// El porcentaje aplicado.
++  final int percentage;
++
++  /// La base por el porcentaje, antes del sustraendo.
++  final int grossCents;
++
++  /// El sustraendo (solo persona natural residente al 1 % o 3 %).
++  final int subtrahendCents;
++
++  /// Lo que se retiene.
++  final int withheldCents;
++
++  @override
++  bool operator ==(Object other) =>
++      other is IslrCalculation &&
++      other.baseCents == baseCents &&
++      other.percentage == percentage &&
++      other.grossCents == grossCents &&
++      other.subtrahendCents == subtrahendCents &&
++      other.withheldCents == withheldCents;
++
++  @override
++  int get hashCode => Object.hash(
++    baseCents,
++    percentage,
++    grossCents,
++    subtrahendCents,
++    withheldCents,
++  );
++}
++
++/// El comprobante de retencion de ISLR ya emitido.
++class IslrVoucher {
++  /// Crea el comprobante.
++  const IslrVoucher({
++    required this.id,
++    required this.number,
++    required this.issuedAt,
++    required this.conceptCode,
++    required this.conceptDescription,
++    required this.calculation,
++    required this.beneficiary,
++  });
++
++  /// El id del core.
++  final String id;
++
++  /// El numero, `AAAAMM-000000`.
++  final String number;
++
++  /// Cuando se emitio.
++  final DateTime issuedAt;
++
++  /// El codigo del concepto retenido.
++  final String conceptCode;
++
++  /// El concepto, para mostrar.
++  final String conceptDescription;
++
++  /// Lo retenido.
++  final IslrCalculation calculation;
++
++  /// A quien se le retuvo.
++  final WithholdingParty beneficiary;
++}
++
++/// En que esta la retencion de ISLR de un documento recibido.
++enum IslrStatus {
++  /// Se puede emitir el comprobante.
++  pending,
++
++  /// Ya tiene comprobante.
++  issued,
++
++  /// El core dice que este documento no lleva retencion de ISLR.
++  notApplicable,
++}
++
++/// Lo que el core dice de la retencion de ISLR de un documento recibido:
++/// el beneficiario, los conceptos que ofrece y, si ya se emitio, el
++/// comprobante. La app no decide quien retiene ni cuanto.
++class IslrWithholdingState {
++  /// Crea el estado.
++  const IslrWithholdingState({
++    required this.documentId,
++    required this.status,
++    required this.beneficiary,
++    this.documentNumber,
++    this.concepts = const [],
++    this.voucher,
++    this.reason,
++    this.justIssued = false,
++  });
++
++  /// El documento recibido.
++  final String documentId;
++
++  /// En que esta.
++  final IslrStatus status;
++
++  /// El proveedor al que se le retiene.
++  final WithholdingParty beneficiary;
++
++  /// El numero de la factura recibida, para el subtitulo.
++  final String? documentNumber;
++
++  /// Los conceptos que ofrece el core.
++  final List<IslrConcept> concepts;
++
++  /// El comprobante, si [status] es [IslrStatus.issued].
++  final IslrVoucher? voucher;
++
++  /// Por que no aplica (texto del core), si no aplica.
++  final String? reason;
++
++  /// Si se acaba de emitir en esta pantalla.
++  final bool justIssued;
++
++  /// Un estado con el [voucher] recien emitido.
++  IslrWithholdingState issued(IslrVoucher voucher) => IslrWithholdingState(
++    documentId: documentId,
++    status: IslrStatus.issued,
++    beneficiary: beneficiary,
++    documentNumber: documentNumber,
++    concepts: concepts,
++    voucher: voucher,
++    justIssued: true,
++  );
++}
+diff --git a/lib/features/invoicing/domain/islr_withholding_repository.dart b/lib/features/invoicing/domain/islr_withholding_repository.dart
+new file mode 100644
+index 0000000..9769068
+--- /dev/null
++++ b/lib/features/invoicing/domain/islr_withholding_repository.dart
+@@ -0,0 +1,37 @@
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_withholding.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++
++/// La retencion de ISLR sobre documentos recibidos (Decreto 1.808).
++///
++/// La regla fiscal (quien retiene, la base, el sustraendo, el numero) la
++/// decide el core; la app muestra y firma. Nunca lanza: todo fallo vuelve
++/// como `Error(Failure)` con el `detail` y el `codigo` del core.
++abstract interface class IslrWithholdingRepository {
++  /// El estado de la retencion de ISLR del documento recibido [documentId].
++  /// `null` si el core todavia no publica este servicio. Si la cuenta no
++  /// retiene ISLR, `Error` con codigo `NO_ES_AGENTE_RETENCION_ISLR`.
++  Future<Result<IslrWithholdingState?>> state(String documentId);
++
++  /// El calculo del core para el [concept] y el [percentage] sobre el
++  /// documento [documentId].
++  Future<Result<IslrCalculation>> calculate({
++    required String documentId,
++    required String concept,
++    required int percentage,
++  });
++
++  /// Emite el comprobante con el [concept] y el [percentage] elegidos.
++  /// [withheldCents] es lo que se vio y se firmo: si cambio, el core
++  /// rechaza con `MONTO_DESACTUALIZADO`. [authorization] es la firma del
++  /// telefono sobre `islrWithholdingSigningIntent` o la clave del
++  /// certificado; [idempotencyKey] va en `Idempotency-Key`.
++  Future<Result<IslrVoucher>> issue({
++    required String documentId,
++    required String concept,
++    required int percentage,
++    required int withheldCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  });
++}
+diff --git a/lib/features/invoicing/domain/withholding_logic.dart b/lib/features/invoicing/domain/withholding_logic.dart
+index 2c8c47e..469236f 100644
+--- a/lib/features/invoicing/domain/withholding_logic.dart
++++ b/lib/features/invoicing/domain/withholding_logic.dart
+@@ -194,3 +194,49 @@ String withholdingFiscalPeriod(WithholdingVoucher v) {
+   final text = formatFiscalPeriod(period) ?? period;
+   return text[0].toUpperCase() + text.substring(1);
+ }
++
++/// El texto que firma el telefono para emitir un comprobante de retencion de
++/// ISLR, en UTF-8 y sin salto final:
++///
++/// ```text
++/// RETENCION_ISLR
++/// documento=<id del documento>
++/// concepto=<codigo del concepto>
++/// porcentaje=<1, 2, 3, 5...>
++/// retenido=<lo retenido en centimos>
++/// llave=<Idempotency-Key>
++/// ```
++///
++/// Lleva lo retenido: lo firmado es lo que se vio, y si el calculo del core
++/// cambio mientras tanto, el core rechaza.
++String islrWithholdingSigningIntent({
++  required String documentId,
++  required String concept,
++  required int percentage,
++  required int withheldCents,
++  required String idempotencyKey,
++}) => [
++  'RETENCION_ISLR',
++  'documento=$documentId',
++  'concepto=$concept',
++  'porcentaje=$percentage',
++  'retenido=$withheldCents',
++  'llave=$idempotencyKey',
++].join('\n');
++
++/// Codigo del core cuando la cuenta no retiene ISLR.
++const notIslrAgentCode = 'NO_ES_AGENTE_RETENCION_ISLR';
++
++/// El texto para el contribuyente de un fallo de la retencion de ISLR. Los
++/// codigos que piden un paso llevan texto propio; los de la firma salen como
++/// en [withholdingFailureMessage].
++String islrWithholdingFailureMessage(Failure failure) => switch (failure.code) {
++  notIslrAgentCode => 'Tu cuenta no está designada para retener ISLR.',
++  'RETENCION_YA_EMITIDA' =>
++    'Este documento ya tiene un comprobante de retención de ISLR.',
++  'MONTO_DESACTUALIZADO' =>
++    'El cálculo cambió mientras revisabas. Vuelve a elegir el concepto y '
++        'revisa lo retenido.',
++  'CONCEPTO_NO_VALIDO' => 'Ese concepto o porcentaje no está permitido.',
++  _ => withholdingFailureMessage(failure),
++};
+diff --git a/lib/features/invoicing/presentation/islr_withholding_notifier.dart b/lib/features/invoicing/presentation/islr_withholding_notifier.dart
+new file mode 100644
+index 0000000..30d0dd8
+--- /dev/null
++++ b/lib/features/invoicing/presentation/islr_withholding_notifier.dart
+@@ -0,0 +1,180 @@
++import 'package:riverpod_annotation/riverpod_annotation.dart';
++import 'package:seniat/core/device/signing_key_service.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/data/islr_withholding_api.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_withholding.dart';
++import 'package:seniat/features/invoicing/domain/islr_withholding_repository.dart';
++import 'package:seniat/features/invoicing/domain/note_logic.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/withholding_logic.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++
++part 'islr_withholding_notifier.g.dart';
++
++/// Desactiva el reintento automatico de Riverpod.
++Duration? _noAutoRetry(int retryCount, Object error) => null;
++
++/// Repositorio de la retencion de ISLR.
++@Riverpod(keepAlive: true)
++IslrWithholdingRepository islrWithholdingRepository(Ref ref) =>
++    IslrWithholdingApi(ref.watch(invoicingDioProvider));
++
++/// Si el core ofrece la retencion de ISLR sobre el documento [documentId]:
++/// responde, la cuenta retiene y el documento no esta marcado «no aplica».
++/// Un fallo cuenta como que no: es solo para mostrar u ocultar el boton.
++@Riverpod(retry: _noAutoRetry)
++Future<bool> islrAvailable(Ref ref, String documentId) async {
++  try {
++    final state = await ref.watch(
++      islrWithholdingProvider(documentId).future,
++    );
++    return state != null && state.status != IslrStatus.notApplicable;
++  } on Object {
++    return false;
++  }
++}
++
++/// El calculo del core para un [concept] y un [percentage] del documento.
++@Riverpod(retry: _noAutoRetry)
++Future<IslrCalculation> islrCalculation(
++  Ref ref,
++  String documentId,
++  String concept,
++  int percentage,
++) async {
++  requireInvoicingAccount(ref);
++  return switch (await ref
++      .watch(islrWithholdingRepositoryProvider)
++      .calculate(
++        documentId: documentId,
++        concept: concept,
++        percentage: percentage,
++      )) {
++    Success(:final value) => value,
++    Error(:final failure) => throw FailureException(
++      _withMessage(failure, islrWithholdingFailureMessage(failure)),
++    ),
++  };
++}
++
++Failure _withMessage(Failure failure, String message) => switch (failure) {
++  ValidationFailure(:final fieldErrors) => ValidationFailure(
++    message: message,
++    fieldErrors: fieldErrors,
++    cause: failure.cause,
++    code: failure.code,
++  ),
++  _ => failure,
++};
++
++/// La retencion de ISLR de un documento recibido: lo que el core dice de
++/// ella y, con [issue], la emision firmada. `null` si el core todavia no
++/// publica el servicio.
++@Riverpod(retry: _noAutoRetry)
++class IslrWithholdingNotifier extends _$IslrWithholdingNotifier {
++  /// Una llave por solicitud (concepto, porcentaje y monto): un reintento
++  /// tras un fallo la reusa y otra cifra estrena otra.
++  String? _idempotencyKey;
++  String? _keyScope;
++
++  @override
++  Future<IslrWithholdingState?> build(String documentId) async {
++    requireInvoicingAccount(ref);
++    return switch (await ref
++        .watch(islrWithholdingRepositoryProvider)
++        .state(documentId)) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(
++        _withMessage(failure, islrWithholdingFailureMessage(failure)),
++      ),
++    };
++  }
++
++  /// Pide la biometria del sistema antes de firmar.
++  Future<String?> confirmBiometrics() => confirmBiometricsBeforeSigning(
++    ref,
++    reason: 'Confirma que eres tú para firmar el comprobante de ISLR',
++  );
++
++  /// Firma y emite el comprobante con el [concept], el [percentage] y lo
++  /// retenido ([withheldCents]) que se vieron. Con la llave del telefono se
++  /// firma `islrWithholdingSigningIntent`; si no, autoriza la clave [key],
++  /// que no se guarda.
++  ///
++  /// Al emitir deja el comprobante en el estado y devuelve `SignAccepted`.
++  /// Si el calculo cambio o ya estaba emitido, recarga.
++  Future<SignResult> issue({
++    required String concept,
++    required int percentage,
++    required int withheldCents,
++    required String key,
++  }) async {
++    final documentId = this.documentId;
++    final scope = '$concept|$percentage|$withheldCents';
++    if (_keyScope != scope) _idempotencyKey = null;
++    _keyScope = scope;
++    final usedKey = _idempotencyKey ??= newIdempotencyKey();
++    final ConversionAuthorization authorization;
++    switch (await conversionAuthorization(
++      ref,
++      key: key,
++      fingerprint: islrWithholdingSigningIntent(
++        documentId: documentId,
++        concept: concept,
++        percentage: percentage,
++        withheldCents: withheldCents,
++        idempotencyKey: usedKey,
++      ),
++      reconfirmReason:
++          'Confirma que eres tú para firmar el comprobante de ISLR',
++      prompt: const SigningKeyPrompt(
++        title: 'Firmar el comprobante de ISLR',
++        subtitle: 'Confirma que eres tú con tu huella o tu rostro',
++      ),
++    )) {
++      case Success(:final value):
++        authorization = value;
++      case Error(:final failure):
++        return SignFailed(failure.message);
++    }
++    final result = await ref
++        .read(islrWithholdingRepositoryProvider)
++        .issue(
++          documentId: documentId,
++          concept: concept,
++          percentage: percentage,
++          withheldCents: withheldCents,
++          authorization: authorization,
++          idempotencyKey: usedKey,
++        );
++    switch (result) {
++      case Success(:final value):
++        _idempotencyKey = null;
++        _keyScope = null;
++        final current = state.value;
++        if (current != null) state = AsyncData(current.issued(value));
++        return const SignAccepted();
++      case Error(:final failure):
++        onSigningFailure(ref, failure);
++        if (failure.code == 'RETENCION_YA_EMITIDA' ||
++            failure.code == 'MONTO_DESACTUALIZADO') {
++          ref.invalidateSelf();
++        }
++        final detail = signingErrorDetail(failure.cause);
++        return switch (failure.code) {
++          'PIN_INVALIDO' => SignWrongKey(
++            message: failure.message,
++            attemptsLeft: detail?.attemptsLeft,
++          ),
++          'PIN_BLOQUEADO' => SignLocked(
++            message: failure.message,
++            until: detail?.lockedUntil,
++          ),
++          _ => SignFailed(islrWithholdingFailureMessage(failure)),
++        };
++    }
++  }
++}
+diff --git a/lib/features/invoicing/presentation/islr_withholding_notifier.g.dart b/lib/features/invoicing/presentation/islr_withholding_notifier.g.dart
+new file mode 100644
+index 0000000..2ea9014
+--- /dev/null
++++ b/lib/features/invoicing/presentation/islr_withholding_notifier.g.dart
+@@ -0,0 +1,364 @@
++// GENERATED CODE - DO NOT MODIFY BY HAND
++
++part of 'islr_withholding_notifier.dart';
++
++// **************************************************************************
++// RiverpodGenerator
++// **************************************************************************
++
++// GENERATED CODE - DO NOT MODIFY BY HAND
++// ignore_for_file: type=lint, type=warning
++/// Repositorio de la retencion de ISLR.
++
++@ProviderFor(islrWithholdingRepository)
++final islrWithholdingRepositoryProvider = IslrWithholdingRepositoryProvider._();
++
++/// Repositorio de la retencion de ISLR.
++
++final class IslrWithholdingRepositoryProvider
++    extends
++        $FunctionalProvider<
++          IslrWithholdingRepository,
++          IslrWithholdingRepository,
++          IslrWithholdingRepository
++        >
++    with $Provider<IslrWithholdingRepository> {
++  /// Repositorio de la retencion de ISLR.
++  IslrWithholdingRepositoryProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: null,
++        name: r'islrWithholdingRepositoryProvider',
++        isAutoDispose: false,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrWithholdingRepositoryHash();
++
++  @$internal
++  @override
++  $ProviderElement<IslrWithholdingRepository> $createElement(
++    $ProviderPointer pointer,
++  ) => $ProviderElement(pointer);
++
++  @override
++  IslrWithholdingRepository create(Ref ref) {
++    return islrWithholdingRepository(ref);
++  }
++
++  /// {@macro riverpod.override_with_value}
++  Override overrideWithValue(IslrWithholdingRepository value) {
++    return $ProviderOverride(
++      origin: this,
++      providerOverride: $SyncValueProvider<IslrWithholdingRepository>(value),
++    );
++  }
++}
++
++String _$islrWithholdingRepositoryHash() =>
++    r'86c361f3c8fd5a9814521d11612cc910e7aa83b1';
++
++/// Si el core ofrece la retencion de ISLR sobre el documento [documentId]:
++/// responde, la cuenta retiene y el documento no esta marcado «no aplica».
++/// Un fallo cuenta como que no: es solo para mostrar u ocultar el boton.
++
++@ProviderFor(islrAvailable)
++final islrAvailableProvider = IslrAvailableFamily._();
++
++/// Si el core ofrece la retencion de ISLR sobre el documento [documentId]:
++/// responde, la cuenta retiene y el documento no esta marcado «no aplica».
++/// Un fallo cuenta como que no: es solo para mostrar u ocultar el boton.
++
++final class IslrAvailableProvider
++    extends $FunctionalProvider<AsyncValue<bool>, bool, FutureOr<bool>>
++    with $FutureModifier<bool>, $FutureProvider<bool> {
++  /// Si el core ofrece la retencion de ISLR sobre el documento [documentId]:
++  /// responde, la cuenta retiene y el documento no esta marcado «no aplica».
++  /// Un fallo cuenta como que no: es solo para mostrar u ocultar el boton.
++  IslrAvailableProvider._({
++    required IslrAvailableFamily super.from,
++    required String super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'islrAvailableProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrAvailableHash();
++
++  @override
++  String toString() {
++    return r'islrAvailableProvider'
++        ''
++        '($argument)';
++  }
++
++  @$internal
++  @override
++  $FutureProviderElement<bool> $createElement($ProviderPointer pointer) =>
++      $FutureProviderElement(pointer);
++
++  @override
++  FutureOr<bool> create(Ref ref) {
++    final argument = this.argument as String;
++    return islrAvailable(ref, argument);
++  }
++
++  @override
++  bool operator ==(Object other) {
++    return other is IslrAvailableProvider && other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$islrAvailableHash() => r'1d5b302e7cc6c857aea1769c0cbf8b97ce658923';
++
++/// Si el core ofrece la retencion de ISLR sobre el documento [documentId]:
++/// responde, la cuenta retiene y el documento no esta marcado «no aplica».
++/// Un fallo cuenta como que no: es solo para mostrar u ocultar el boton.
++
++final class IslrAvailableFamily extends $Family
++    with $FunctionalFamilyOverride<FutureOr<bool>, String> {
++  IslrAvailableFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'islrAvailableProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// Si el core ofrece la retencion de ISLR sobre el documento [documentId]:
++  /// responde, la cuenta retiene y el documento no esta marcado «no aplica».
++  /// Un fallo cuenta como que no: es solo para mostrar u ocultar el boton.
++
++  IslrAvailableProvider call(String documentId) =>
++      IslrAvailableProvider._(argument: documentId, from: this);
++
++  @override
++  String toString() => r'islrAvailableProvider';
++}
++
++/// El calculo del core para un [concept] y un [percentage] del documento.
++
++@ProviderFor(islrCalculation)
++final islrCalculationProvider = IslrCalculationFamily._();
++
++/// El calculo del core para un [concept] y un [percentage] del documento.
++
++final class IslrCalculationProvider
++    extends
++        $FunctionalProvider<
++          AsyncValue<IslrCalculation>,
++          IslrCalculation,
++          FutureOr<IslrCalculation>
++        >
++    with $FutureModifier<IslrCalculation>, $FutureProvider<IslrCalculation> {
++  /// El calculo del core para un [concept] y un [percentage] del documento.
++  IslrCalculationProvider._({
++    required IslrCalculationFamily super.from,
++    required (String, String, int) super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'islrCalculationProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrCalculationHash();
++
++  @override
++  String toString() {
++    return r'islrCalculationProvider'
++        ''
++        '$argument';
++  }
++
++  @$internal
++  @override
++  $FutureProviderElement<IslrCalculation> $createElement(
++    $ProviderPointer pointer,
++  ) => $FutureProviderElement(pointer);
++
++  @override
++  FutureOr<IslrCalculation> create(Ref ref) {
++    final argument = this.argument as (String, String, int);
++    return islrCalculation(ref, argument.$1, argument.$2, argument.$3);
++  }
++
++  @override
++  bool operator ==(Object other) {
++    return other is IslrCalculationProvider && other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$islrCalculationHash() => r'b751d404e654eb87cb2c8b18e4439a72c1e88d8a';
++
++/// El calculo del core para un [concept] y un [percentage] del documento.
++
++final class IslrCalculationFamily extends $Family
++    with
++        $FunctionalFamilyOverride<
++          FutureOr<IslrCalculation>,
++          (String, String, int)
++        > {
++  IslrCalculationFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'islrCalculationProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// El calculo del core para un [concept] y un [percentage] del documento.
++
++  IslrCalculationProvider call(
++    String documentId,
++    String concept,
++    int percentage,
++  ) => IslrCalculationProvider._(
++    argument: (documentId, concept, percentage),
++    from: this,
++  );
++
++  @override
++  String toString() => r'islrCalculationProvider';
++}
++
++/// La retencion de ISLR de un documento recibido: lo que el core dice de
++/// ella y, con [issue], la emision firmada. `null` si el core todavia no
++/// publica el servicio.
++
++@ProviderFor(IslrWithholdingNotifier)
++final islrWithholdingProvider = IslrWithholdingNotifierFamily._();
++
++/// La retencion de ISLR de un documento recibido: lo que el core dice de
++/// ella y, con [issue], la emision firmada. `null` si el core todavia no
++/// publica el servicio.
++final class IslrWithholdingNotifierProvider
++    extends
++        $AsyncNotifierProvider<IslrWithholdingNotifier, IslrWithholdingState?> {
++  /// La retencion de ISLR de un documento recibido: lo que el core dice de
++  /// ella y, con [issue], la emision firmada. `null` si el core todavia no
++  /// publica el servicio.
++  IslrWithholdingNotifierProvider._({
++    required IslrWithholdingNotifierFamily super.from,
++    required String super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'islrWithholdingProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$islrWithholdingNotifierHash();
++
++  @override
++  String toString() {
++    return r'islrWithholdingProvider'
++        ''
++        '($argument)';
++  }
++
++  @$internal
++  @override
++  IslrWithholdingNotifier create() => IslrWithholdingNotifier();
++
++  @override
++  bool operator ==(Object other) {
++    return other is IslrWithholdingNotifierProvider &&
++        other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$islrWithholdingNotifierHash() =>
++    r'020440e175d1e6a53554c0aae624d5a93fdfa7a0';
++
++/// La retencion de ISLR de un documento recibido: lo que el core dice de
++/// ella y, con [issue], la emision firmada. `null` si el core todavia no
++/// publica el servicio.
++
++final class IslrWithholdingNotifierFamily extends $Family
++    with
++        $ClassFamilyOverride<
++          IslrWithholdingNotifier,
++          AsyncValue<IslrWithholdingState?>,
++          IslrWithholdingState?,
++          FutureOr<IslrWithholdingState?>,
++          String
++        > {
++  IslrWithholdingNotifierFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'islrWithholdingProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// La retencion de ISLR de un documento recibido: lo que el core dice de
++  /// ella y, con [issue], la emision firmada. `null` si el core todavia no
++  /// publica el servicio.
++
++  IslrWithholdingNotifierProvider call(String documentId) =>
++      IslrWithholdingNotifierProvider._(argument: documentId, from: this);
++
++  @override
++  String toString() => r'islrWithholdingProvider';
++}
++
++/// La retencion de ISLR de un documento recibido: lo que el core dice de
++/// ella y, con [issue], la emision firmada. `null` si el core todavia no
++/// publica el servicio.
++
++abstract class _$IslrWithholdingNotifier
++    extends $AsyncNotifier<IslrWithholdingState?> {
++  late final _$args = ref.$arg as String;
++  String get documentId => _$args;
++
++  FutureOr<IslrWithholdingState?> build(String documentId);
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref =
++        this.ref
++            as $Ref<AsyncValue<IslrWithholdingState?>, IslrWithholdingState?>;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<
++                AsyncValue<IslrWithholdingState?>,
++                IslrWithholdingState?
++              >,
++              AsyncValue<IslrWithholdingState?>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, () => build(_$args));
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoice_document_screen.dart b/lib/features/invoicing/presentation/screens/invoice_document_screen.dart
+index 5e7390c..ab10a9c 100644
+--- a/lib/features/invoicing/presentation/screens/invoice_document_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoice_document_screen.dart
+@@ -76,6 +76,7 @@ class InvoiceDocumentScreen extends ConsumerStatefulWidget {
+     this.onDebitNote,
+     this.onWithholding,
+     this.onWithholdingVoucher,
++    this.onIslrWithholding,
+     this.onConverted,
+     this.fromQr = false,
+     this.onOpenInvoice,
+@@ -101,6 +102,11 @@ class InvoiceDocumentScreen extends ConsumerStatefulWidget {
+   /// comprobante de retención» (agente, documento recibido).
+   final VoidCallback? onWithholding;
+ 
++  /// «Retención de ISLR» sobre este documento recibido. Sin callback, el
++  /// boton no se dibuja: el router lo pasa solo si el core ofrece la
++  /// retencion de ISLR para este documento.
++  final VoidCallback? onIslrWithholding;
++
+   /// Abre el comprobante de retencion que el cliente emitio sobre este
+   /// documento (proveedor), con el id del comprobante.
+   final ValueChanged<String>? onWithholdingVoucher;
+@@ -472,6 +478,18 @@ class _InvoiceDocumentScreenState extends ConsumerState<InvoiceDocumentScreen> {
+           link,
+           const SizedBox(height: AppSpacing.xs),
+         ],
++        if (detail.received &&
++            !proforma &&
++            !annulled &&
++            widget.onIslrWithholding != null) ...[
++          AppButton.secondary(
++            key: const Key('document_islr_button'),
++            label: 'Retención de ISLR',
++            icon: LucideIcons.receipt,
++            onPressed: widget.onIslrWithholding,
++          ),
++          const SizedBox(height: AppSpacing.xs),
++        ],
+         if (!proforma) ...[
+           Row(
+             children: [
+diff --git a/lib/features/invoicing/presentation/screens/islr_withholding_screen.dart b/lib/features/invoicing/presentation/screens/islr_withholding_screen.dart
+new file mode 100644
+index 0000000..26bbcf6
+--- /dev/null
++++ b/lib/features/invoicing/presentation/screens/islr_withholding_screen.dart
+@@ -0,0 +1,340 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/async/single_flight.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/choice_radio_card.dart';
++import 'package:seniat/core/widgets/empty_state_view.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/core/widgets/segmented_choice.dart';
++import 'package:seniat/features/invoicing/domain/document_detail_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_withholding.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/islr_withholding_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/withholding_screen.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/sign_sheet.dart';
++
++/// Comprobante de retencion de ISLR de un documento recibido (Decreto
++/// 1.808): se elige el concepto y el porcentaje que ofrece el core, la
++/// pantalla muestra el calculo que el core devuelve (base, porcentaje,
++/// sustraendo y retenido) y firma con la hoja compartida [SignSheet].
++///
++/// La app no calcula nada ni decide quien retiene: con el servicio ausente,
++/// o sin designacion, lo explica en vez de ofrecer firmar.
++///
++/// No navega: [onBack] vuelve.
++class IslrWithholdingScreen extends ConsumerWidget {
++  /// Crea la pantalla.
++  const IslrWithholdingScreen({
++    required this.documentId,
++    super.key,
++    this.onBack,
++  });
++
++  /// Id del documento recibido.
++  final String documentId;
++
++  /// Que hacer al volver. Sin callback, no se dibuja el boton.
++  final VoidCallback? onBack;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final async = ref.watch(islrWithholdingProvider(documentId));
++    return switch (async) {
++      AsyncData(:final value) when value != null => _IslrBody(
++        key: ValueKey(documentId),
++        data: value,
++        documentId: documentId,
++        onBack: onBack,
++      ),
++      AsyncData() => _frame(
++        onBack: onBack,
++        children: const [
++          EmptyStateView(
++            key: Key('islr_unavailable'),
++            icon: LucideIcons.cloudOff,
++            iconColor: AppColors.neutral500,
++            title: 'Todavía no disponible',
++            message:
++                'La retención de ISLR aún no está habilitada en tu cuenta.',
++          ),
++        ],
++      ),
++      AsyncError(:final error) => _frame(
++        onBack: onBack,
++        children: [
++          EmptyStateView(
++            icon: LucideIcons.cloudOff,
++            iconColor: AppColors.error,
++            title: 'No pudimos cargar la retención',
++            message: failureOf(error).message,
++          ),
++          AppButton.primary(
++            key: const Key('islr_retry'),
++            label: 'Reintentar',
++            onPressed: () =>
++                ref.invalidate(islrWithholdingProvider(documentId)),
++          ),
++        ],
++      ),
++      _ => _frame(
++        onBack: onBack,
++        children: const [
++          Center(key: Key('islr_loading'), child: CircularProgressIndicator()),
++        ],
++      ),
++    };
++  }
++}
++
++Widget _frame({
++  required List<Widget> children,
++  VoidCallback? onBack,
++  String? subtitle,
++}) => withholdingFrame(
++  onBack: onBack,
++  processName: 'Retención de ISLR',
++  title: 'Retención de ISLR',
++  subtitle: subtitle,
++  children: children,
++);
++
++class _IslrBody extends ConsumerStatefulWidget {
++  const _IslrBody({
++    required this.data,
++    required this.documentId,
++    required this.onBack,
++    super.key,
++  });
++
++  final IslrWithholdingState data;
++  final String documentId;
++  final VoidCallback? onBack;
++
++  @override
++  ConsumerState<_IslrBody> createState() => _IslrBodyState();
++}
++
++class _IslrBodyState extends ConsumerState<_IslrBody> {
++  /// Evita abrir dos hojas de firma con un doble toque.
++  final SingleFlight _signing = SingleFlight();
++
++  IslrConcept? _concept;
++  int? _percentage;
++
++  Future<void> _sign(IslrConcept concept, IslrCalculation calculation) async {
++    final notifier = ref.read(
++      islrWithholdingProvider(widget.documentId).notifier,
++    );
++    final device = await settleHasDeviceCertificate(
++      ref.read(hasDeviceCertificateProvider.future),
++    );
++    if (!mounted) return;
++    await SignSheet.show(
++      context,
++      requiresKey: !device,
++      title: 'Firmar el comprobante de ISLR',
++      rows: [
++        ('Proveedor', nameForSentence(widget.data.beneficiary.name)),
++        ('Concepto', concept.description),
++        ('Base', formatCents(calculation.baseCents)),
++        ('Porcentaje', '${calculation.percentage} %'),
++        if (calculation.subtrahendCents > 0)
++          ('Sustraendo', formatCents(calculation.subtrahendCents)),
++        ('Retenido', formatCents(calculation.withheldCents)),
++      ],
++      onBiometrics: notifier.confirmBiometrics,
++      onSign: (key) => notifier.issue(
++        concept: concept.code,
++        percentage: calculation.percentage,
++        withheldCents: calculation.withheldCents,
++        key: key,
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final data = widget.data;
++    final subtitle = data.documentNumber == null
++        ? null
++        : 'Factura Nº ${data.documentNumber}';
++    final beneficiary = data.beneficiary;
++    final party = NoteFacts(
++      key: const Key('islr_beneficiary'),
++      [
++        ('Proveedor', nameForSentence(beneficiary.name)),
++        if (beneficiary.taxId.isNotEmpty) ('RIF', beneficiary.taxId),
++      ],
++    );
++    final voucher = data.voucher;
++    if (voucher != null) {
++      return _frame(
++        onBack: widget.onBack,
++        subtitle: subtitle,
++        children: [
++          if (data.justIssued)
++            InfoBanner.success(
++              key: const Key('islr_issued_banner'),
++              title: 'Comprobante emitido',
++              message:
++                  'Lo firmamos con tu certificado. '
++                  '${nameForSentence(beneficiary.name)} lo ve en el detalle '
++                  'de su documento.',
++            ),
++          const Text('Comprobante', style: AppTypography.sectionTitle),
++          NoteFacts(
++            key: const Key('islr_voucher'),
++            [
++              ('Comprobante Nº', voucher.number),
++              ('Fecha', formatShortDate(voucher.issuedAt)),
++              ('Proveedor', nameForSentence(voucher.beneficiary.name)),
++              ('Concepto', voucher.conceptDescription),
++              ('Base', formatCents(voucher.calculation.baseCents)),
++              ('Porcentaje', '${voucher.calculation.percentage} %'),
++              if (voucher.calculation.subtrahendCents > 0)
++                (
++                  'Sustraendo',
++                  formatCents(voucher.calculation.subtrahendCents),
++                ),
++              ('Retenido', formatCents(voucher.calculation.withheldCents)),
++            ],
++            strongLast: true,
++          ),
++        ],
++      );
++    }
++    if (data.status == IslrStatus.notApplicable) {
++      return _frame(
++        onBack: widget.onBack,
++        subtitle: subtitle,
++        children: [
++          party,
++          InfoBanner.info(
++            key: const Key('islr_not_applicable'),
++            title: 'Sin retención de ISLR',
++            message:
++                data.reason ?? 'Este documento no lleva retención de ISLR.',
++          ),
++        ],
++      );
++    }
++    final concept = _concept;
++    final percentage = _percentage;
++    return _frame(
++      onBack: widget.onBack,
++      subtitle: subtitle,
++      children: [
++        party,
++        const Text('Concepto', style: AppTypography.sectionTitle),
++        const Text(
++          'Elige sobre qué se retiene. El cálculo lo hace el SENIAT.',
++          style: AppTypography.cardDescription,
++        ),
++        for (final item in data.concepts)
++          ChoiceRadioCard(
++            key: Key('islr_concept_${item.code}'),
++            title: item.description,
++            selected: concept?.code == item.code,
++            onTap: () => setState(() {
++              _concept = item;
++              _percentage = item.percentages.isEmpty
++                  ? null
++                  : item.percentages.first;
++            }),
++          ),
++        if (concept != null && concept.percentages.length > 1) ...[
++          const Text('Porcentaje', style: AppTypography.sectionTitle),
++          SegmentedChoice<int>(
++            options: [for (final p in concept.percentages) (p, '$p %')],
++            selected: percentage ?? concept.percentages.first,
++            onSelected: (value) => setState(() => _percentage = value),
++            keyOf: (value) => 'islr_percentage_$value',
++          ),
++        ],
++        if (concept != null && percentage != null)
++          _Calculation(
++            documentId: widget.documentId,
++            concept: concept,
++            percentage: percentage,
++            onSign: (calculation) =>
++                unawaited(_signing.run(() => _sign(concept, calculation))),
++          ),
++      ],
++    );
++  }
++}
++
++class _Calculation extends ConsumerWidget {
++  const _Calculation({
++    required this.documentId,
++    required this.concept,
++    required this.percentage,
++    required this.onSign,
++  });
++
++  final String documentId;
++  final IslrConcept concept;
++  final int percentage;
++  final ValueChanged<IslrCalculation> onSign;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final async = ref.watch(
++      islrCalculationProvider(documentId, concept.code, percentage),
++    );
++    return switch (async) {
++      AsyncData(:final value) => Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        spacing: 12,
++        children: [
++          const Text('Cálculo', style: AppTypography.sectionTitle),
++          NoteFacts(
++            key: const Key('islr_calculation'),
++            [
++              ('Base', formatCents(value.baseCents)),
++              ('Porcentaje', '${value.percentage} %'),
++              ('Retención bruta', formatCents(value.grossCents)),
++              if (value.subtrahendCents > 0)
++                ('Sustraendo', formatCents(value.subtrahendCents)),
++              ('Retenido', formatCents(value.withheldCents)),
++            ],
++            strongLast: true,
++          ),
++          if (value.withheldCents > 0)
++            AppButton.primary(
++              key: const Key('islr_sign'),
++              label: 'Firmar y emitir',
++              icon: LucideIcons.shieldCheck,
++              onPressed: () => onSign(value),
++            )
++          else
++            const InfoBanner.info(
++              key: Key('islr_zero'),
++              title: 'No hay nada que retener',
++              message:
++                  'Con este concepto y porcentaje el sustraendo cubre la '
++                  'retención.',
++            ),
++        ],
++      ),
++      AsyncError(:final error) => InfoBanner.error(
++        key: const Key('islr_calculation_error'),
++        title: 'No pudimos calcular',
++        message: failureOf(error).message,
++      ),
++      _ => const Center(
++        key: Key('islr_calculating'),
++        child: CircularProgressIndicator(),
++      ),
++    };
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/withholding_screen.dart b/lib/features/invoicing/presentation/screens/withholding_screen.dart
+index c14a226..75d6202 100644
+--- a/lib/features/invoicing/presentation/screens/withholding_screen.dart
++++ b/lib/features/invoicing/presentation/screens/withholding_screen.dart
+@@ -103,8 +103,9 @@ Widget withholdingFrame({
+   VoidCallback? onBack,
+   String title = 'Comprobante de retención',
+   String? subtitle,
++  String processName = 'Retención de IVA',
+ }) => ProcessScaffold(
+-  processName: 'Retención de IVA',
++  processName: processName,
+   step: 1,
+   totalSteps: 1,
+   showsStepLabel: false,
+diff --git a/test/features/invoicing/islr_withholding_test.dart b/test/features/invoicing/islr_withholding_test.dart
+new file mode 100644
+index 0000000..2c4be35
+--- /dev/null
++++ b/test/features/invoicing/islr_withholding_test.dart
+@@ -0,0 +1,566 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/features/invoicing/data/dtos/islr_withholding_dto.dart';
++import 'package:seniat/features/invoicing/data/islr_withholding_api.dart';
++import 'package:seniat/features/invoicing/domain/entities/islr_withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/islr_withholding_repository.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/withholding_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/islr_withholding_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/screens/islr_withholding_screen.dart';
++
++import '../../support/fake_signing_key_service.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++class _FakeIslr implements IslrWithholdingRepository {
++  IslrWithholdingState? current;
++  Failure? stateFailure;
++  final List<Result<IslrVoucher>> answers = [];
++  final List<Map<String, Object?>> calls = [];
++
++  @override
++  Future<Result<IslrWithholdingState?>> state(String documentId) async =>
++      switch (stateFailure) {
++        final failure? => Error(failure),
++        null => Success(current),
++      };
++
++  @override
++  Future<Result<IslrCalculation>> calculate({
++    required String documentId,
++    required String concept,
++    required int percentage,
++  }) async => Success(
++    IslrCalculation(
++      baseCents: 2675000,
++      percentage: percentage,
++      grossCents: 2675000 * percentage ~/ 100,
++      subtrahendCents: 0,
++      withheldCents: percentage == 1 ? 0 : 2675000 * percentage ~/ 100,
++    ),
++  );
++
++  @override
++  Future<Result<IslrVoucher>> issue({
++    required String documentId,
++    required String concept,
++    required int percentage,
++    required int withheldCents,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'documentId': documentId,
++      'concept': concept,
++      'percentage': percentage,
++      'withheldCents': withheldCents,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++}
++
++const _party = WithholdingParty(taxId: 'J403456789', name: 'EDITORIAL C.A.');
++
++final _voucher = IslrVoucher(
++  id: 'v-1',
++  number: '202612-000001',
++  issuedAt: DateTime(2026, 12, 19),
++  conceptCode: '055',
++  conceptDescription: 'Servicios de contratistas',
++  calculation: const IslrCalculation(
++    baseCents: 2675000,
++    percentage: 2,
++    grossCents: 53500,
++    subtrahendCents: 0,
++    withheldCents: 53500,
++  ),
++  beneficiary: _party,
++);
++
++const _concepts = [
++  IslrConcept(
++    code: '053',
++    description: 'Honorarios profesionales',
++    percentages: [1, 3, 5],
++  ),
++  IslrConcept(
++    code: '055',
++    description: 'Servicios de contratistas',
++    percentages: [2],
++  ),
++];
++
++const _pending = IslrWithholdingState(
++  documentId: 'doc-1',
++  status: IslrStatus.pending,
++  beneficiary: _party,
++  documentNumber: '000002',
++  concepts: _concepts,
++);
++
++const _account = InvoicingAccount(taxId: 'V123456789', name: 'MARIANA SALAS');
++
++void main() {
++  group('la intencion que se firma', () {
++    String intent({int cents = 53500}) => islrWithholdingSigningIntent(
++      documentId: 'doc-1',
++      concept: '055',
++      percentage: 2,
++      withheldCents: cents,
++      idempotencyKey: 'k-1',
++    );
++
++    test('lleva documento, concepto, porcentaje, retenido y llave', () {
++      expect(
++        intent(),
++        'RETENCION_ISLR\ndocumento=doc-1\nconcepto=055\nporcentaje=2\n'
++        'retenido=53500\nllave=k-1',
++      );
++    });
++
++    test('otro monto es otro texto', () {
++      expect(intent(cents: 1), isNot(intent()));
++    });
++  });
++
++  group('los fallos de la retencion de ISLR', () {
++    String message(String code) => islrWithholdingFailureMessage(
++      ValidationFailure(message: 'del core', code: code),
++    );
++
++    test('los de ISLR se explican', () {
++      expect(message(notIslrAgentCode), contains('designada'));
++      expect(message('RETENCION_YA_EMITIDA'), contains('ya tiene'));
++      expect(message('MONTO_DESACTUALIZADO'), contains('cálculo'));
++      expect(message('CONCEPTO_NO_VALIDO'), contains('concepto'));
++    });
++
++    test('los de IVA caen en su texto y el resto sale tal cual', () {
++      expect(message('CERTIFICADO_REQUERIDO'), contains('certificado'));
++      expect(message('OTRO'), 'del core');
++    });
++  });
++
++  group('IslrWithholdingDto', () {
++    test('lee el estado con conceptos y numero del documento', () {
++      final state = IslrWithholdingDto.state({
++        'documentoId': 'doc-1',
++        'estado': 'PENDIENTE',
++        'documento': {'numero': '000002'},
++        'beneficiario': {'rif': 'J-40345678-9', 'nombre': 'EDITORIAL C.A.'},
++        'conceptos': [
++          {
++            'codigo': '053',
++            'descripcion': 'Honorarios profesionales',
++            'porcentajes': [1, 3, 5],
++          },
++        ],
++      });
++
++      expect(state.status, IslrStatus.pending);
++      expect(state.documentNumber, '000002');
++      expect(state.beneficiary.taxId, 'J403456789');
++      expect(state.concepts.single.percentages, [1, 3, 5]);
++      expect(state.voucher, isNull);
++    });
++
++    test('un estado desconocido es "no aplica" y lee el comprobante', () {
++      final state = IslrWithholdingDto.state({
++        'documentoId': 'doc-1',
++        'estado': 'EMITIDO',
++        'beneficiario': {'rif': 'J-1', 'nombre': 'X'},
++        'comprobante': {
++          'id': 'v-1',
++          'numero': '202612-000001',
++          'fechaEmision': '2026-12-19T12:00:00-04:00',
++          'concepto': {'codigo': '055', 'descripcion': 'Contratistas'},
++          'beneficiario': {'rif': 'J-1', 'nombre': 'X'},
++          'base': 26750,
++          'porcentaje': 2,
++          'bruto': 535,
++          'sustraendo': 0,
++          'retenido': 535,
++        },
++      });
++
++      expect(state.status, IslrStatus.issued);
++      expect(state.voucher!.number, '202612-000001');
++      expect(state.voucher!.calculation.withheldCents, 53500);
++      expect(
++        IslrWithholdingDto.state({
++          'documentoId': 'd',
++          'estado': 'OTRO',
++          'beneficiario': {'rif': 'J-1', 'nombre': 'X'},
++        }).status,
++        IslrStatus.notApplicable,
++      );
++    });
++  });
++
++  group('IslrWithholdingApi', () {
++    late _MockDio dio;
++    late IslrWithholdingApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = IslrWithholdingApi(dio);
++    });
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: IslrWithholdingPaths.vouchers),
++    );
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: IslrWithholdingPaths.document('d'));
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          IslrWithholdingPaths.document('d'),
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.state('d');
++
++      expect((result as Success<IslrWithholdingState?>).value, isNull);
++    });
++
++    test('un id con caracteres raros no sale a la red', () async {
++      final result = await api.state('../x');
++
++      expect(result, isA<Error<IslrWithholdingState?>>());
++      verifyNever(() => dio.get<Map<String, dynamic>>(any()));
++    });
++
++    test('calcula con concepto y porcentaje en el query', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          IslrWithholdingPaths.calculation('d'),
++          queryParameters: {'concepto': '053', 'porcentaje': 3},
++        ),
++      ).thenAnswer(
++        (_) async => ok({
++          'base': 100,
++          'porcentaje': 3,
++          'bruto': 3,
++          'sustraendo': 0,
++          'retenido': 3,
++        }),
++      );
++
++      final result = await api.calculate(
++        documentId: 'd',
++        concept: '053',
++        percentage: 3,
++      );
++
++      expect((result as Success<IslrCalculation>).value.withheldCents, 300);
++    });
++
++    test(
++      'emite con lo retenido, la clave y la llave de idempotencia',
++      () async {
++        when(
++          () => dio.post<Map<String, dynamic>>(
++            IslrWithholdingPaths.vouchers,
++            data: any(named: 'data'),
++            options: any(named: 'options'),
++          ),
++        ).thenAnswer(
++          (_) async => ok({
++            'id': 'v-1',
++            'numero': '202612-000001',
++            'fechaEmision': '2026-12-19T12:00:00-04:00',
++            'concepto': {'codigo': '055', 'descripcion': 'Contratistas'},
++            'beneficiario': {'rif': 'J-1', 'nombre': 'X'},
++            'base': 26750,
++            'porcentaje': 2,
++            'bruto': 535,
++            'sustraendo': 0,
++            'retenido': 535,
++          }),
++        );
++
++        final result = await api.issue(
++          documentId: 'd',
++          concept: '055',
++          percentage: 2,
++          withheldCents: 53500,
++          authorization: const ConversionAuthorization.key('Clave-123'),
++          idempotencyKey: 'k-1',
++        );
++
++        expect((result as Success<IslrVoucher>).value.number, '202612-000001');
++        final captured = verify(
++          () => dio.post<Map<String, dynamic>>(
++            IslrWithholdingPaths.vouchers,
++            data: captureAny(named: 'data'),
++            options: captureAny(named: 'options'),
++          ),
++        ).captured;
++        expect(captured[0], {
++          'documentoId': 'd',
++          'concepto': '055',
++          'porcentaje': 2,
++          'retenido': 535.0,
++          'pin': 'Clave-123',
++        });
++        expect(
++          (captured[1] as Options).headers,
++          containsPair('Idempotency-Key', 'k-1'),
++        );
++      },
++    );
++  });
++
++  group('IslrWithholdingNotifier', () {
++    late _FakeIslr repository;
++    late ProviderContainer container;
++
++    setUp(() {
++      repository = _FakeIslr()..current = _pending;
++      container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          islrWithholdingRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      container.listen(islrWithholdingProvider('doc-1'), (_, _) {});
++    });
++
++    Future<SignResult> issue({int cents = 53500, String concept = '055'}) =>
++        container
++            .read(islrWithholdingProvider('doc-1').notifier)
++            .issue(
++              concept: concept,
++              percentage: 2,
++              withheldCents: cents,
++              key: 'Clave',
++            );
++
++    test('emitir deja el comprobante y conserva los conceptos', () async {
++      await container.read(islrWithholdingProvider('doc-1').future);
++      repository.answers.add(Success(_voucher));
++
++      final result = await issue();
++
++      expect(result, isA<SignAccepted>());
++      expect(repository.calls.single['withheldCents'], 53500);
++      final state = container.read(islrWithholdingProvider('doc-1')).value!;
++      expect(state.voucher!.number, '202612-000001');
++      expect(state.concepts, hasLength(2));
++      expect(state.justIssued, isTrue);
++    });
++
++    test('un reintento reusa la llave; otro monto estrena otra', () async {
++      await container.read(islrWithholdingProvider('doc-1').future);
++      const wrong = ValidationFailure(message: 'x', code: 'PIN_INVALIDO');
++      repository.answers.addAll([
++        const Error(wrong),
++        const Error(wrong),
++        const Error(wrong),
++      ]);
++
++      await issue();
++      await issue();
++      await issue(cents: 100);
++
++      final used = [for (final c in repository.calls) c['idempotencyKey']];
++      expect(used[0], used[1]);
++      expect(used[2], isNot(used[0]));
++    });
++
++    test(
++      'MONTO_DESACTUALIZADO se explica en palabras del contribuyente',
++      () async {
++        await container.read(islrWithholdingProvider('doc-1').future);
++        repository.answers.add(
++          const Error(
++            ValidationFailure(message: 'x', code: 'MONTO_DESACTUALIZADO'),
++          ),
++        );
++
++        final result = await issue();
++
++        expect((result as SignFailed).message, contains('cálculo'));
++      },
++    );
++
++    test('islrAvailable es true solo si el core la ofrece', () async {
++      expect(await container.read(islrAvailableProvider('doc-1').future), true);
++
++      repository.current = const IslrWithholdingState(
++        documentId: 'doc-2',
++        status: IslrStatus.notApplicable,
++        beneficiary: _party,
++      );
++      expect(
++        await container.read(islrAvailableProvider('doc-2').future),
++        false,
++      );
++
++      repository.stateFailure = const ValidationFailure(
++        message: 'x',
++        code: notIslrAgentCode,
++      );
++      expect(
++        await container.read(islrAvailableProvider('doc-3').future),
++        false,
++      );
++    });
++  });
++
++  group('IslrWithholdingScreen', () {
++    late _FakeIslr repository;
++
++    Future<void> pump(WidgetTester tester) async {
++      tester.view.physicalSize = const Size(400, 2400);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.reset);
++      final container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          islrWithholdingRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: const IslrWithholdingScreen(documentId: 'doc-1'),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    Future<void> tap(WidgetTester tester, String key) async {
++      await tester.ensureVisible(find.byKey(Key(key)));
++      await tester.tap(find.byKey(Key(key)));
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() => repository = _FakeIslr());
++
++    testWidgets('sin servicio en el core lo dice', (tester) async {
++      await pump(tester);
++
++      expect(find.byKey(const Key('islr_unavailable')), findsOneWidget);
++      // El encabezado dice ISLR, no el «Retención de IVA» del otro proceso.
++      expect(find.text('Retención de IVA'), findsNothing);
++    });
++
++    testWidgets('sin designacion muestra el texto del core', (tester) async {
++      repository.stateFailure = const ValidationFailure(
++        message: 'x',
++        code: notIslrAgentCode,
++      );
++      await pump(tester);
++
++      expect(find.textContaining('designada'), findsOneWidget);
++    });
++
++    testWidgets('elige concepto, ve el calculo del core y firma', (
++      tester,
++    ) async {
++      repository
++        ..current = _pending
++        ..answers.add(Success(_voucher));
++      await pump(tester);
++      expect(find.text('Factura Nº 000002'), findsOneWidget);
++      expect(find.byKey(const Key('islr_sign')), findsNothing);
++
++      await tap(tester, 'islr_concept_055');
++      expect(find.byKey(const Key('islr_calculation')), findsOneWidget);
++      expect(find.text('Bs. 535,00'), findsWidgets);
++
++      await tap(tester, 'islr_sign');
++      expect(find.text('Firmar el comprobante de ISLR'), findsOneWidget);
++      await tester.tap(find.byKey(const Key('sign_sheet_start')));
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byKey(const Key('sign_sheet_key')),
++        'Clave-123',
++      );
++      await tester.pump();
++      await tester.tap(find.byKey(const Key('sign_sheet_confirm')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('islr_issued_banner')), findsOneWidget);
++      expect(find.text('202612-000001'), findsOneWidget);
++      expect(repository.calls.single['concept'], '055');
++      expect(repository.calls.single['withheldCents'], 53500);
++    });
++
++    testWidgets('con varios porcentajes deja elegir y recalcula', (
++      tester,
++    ) async {
++      repository.current = _pending;
++      await pump(tester);
++
++      await tap(tester, 'islr_concept_053');
++      expect(find.byKey(const Key('islr_percentage_3')), findsOneWidget);
++      // El primero (1 %) deja el sustraendo cubriendo todo: nada que retener.
++      expect(find.byKey(const Key('islr_zero')), findsOneWidget);
++      expect(find.byKey(const Key('islr_sign')), findsNothing);
++
++      await tap(tester, 'islr_percentage_3');
++      expect(find.byKey(const Key('islr_sign')), findsOneWidget);
++    });
++
++    testWidgets('un documento que no aplica lo explica y no ofrece firmar', (
++      tester,
++    ) async {
++      repository.current = const IslrWithholdingState(
++        documentId: 'doc-1',
++        status: IslrStatus.notApplicable,
++        beneficiary: _party,
++        reason: 'Solo las facturas llevan retención.',
++      );
++      await pump(tester);
++
++      expect(find.text('Solo las facturas llevan retención.'), findsOneWidget);
++      expect(find.byKey(const Key('islr_concept_053')), findsNothing);
++    });
++
++    testWidgets('ya emitido muestra el comprobante', (tester) async {
++      repository.current = IslrWithholdingState(
++        documentId: 'doc-1',
++        status: IslrStatus.issued,
++        beneficiary: _party,
++        voucher: _voucher,
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('islr_voucher')), findsOneWidget);
++      expect(find.byKey(const Key('islr_issued_banner')), findsNothing);
++    });
++  });
++}
+diff --git a/test/features/invoicing/presentation/invoice_document_screen_test.dart b/test/features/invoicing/presentation/invoice_document_screen_test.dart
+index a44d3b6..a912e27 100644
+--- a/test/features/invoicing/presentation/invoice_document_screen_test.dart
++++ b/test/features/invoicing/presentation/invoice_document_screen_test.dart
+@@ -89,6 +89,7 @@ Future<void> _pump(
+   VoidCallback? onCreditNote,
+   VoidCallback? onDebitNote,
+   VoidCallback? onWithholding,
++  VoidCallback? onIslrWithholding,
+   ValueChanged<String>? onConverted,
+   bool hasDevice = false,
+   FakeSigningKeyService? keys,
+@@ -172,6 +173,7 @@ Future<void> _pump(
+           onCreditNote: onCreditNote,
+           onDebitNote: onDebitNote,
+           onWithholding: onWithholding,
++          onIslrWithholding: onIslrWithholding,
+           onWithholdingVoucher: onWithholdingVoucher,
+           onConverted: onConverted,
+           pdfBuilder: pdfBuilder ?? (_) async => Uint8List.fromList([37, 80]),
+@@ -454,6 +456,36 @@ void main() {
+       expect(called, 1);
+     });
+ 
++    testWidgets('the ISLR action shows only when the router offers it', (
++      tester,
++    ) async {
++      var called = 0;
++      await _pump(
++        tester,
++        document: fullDoc(),
++        onIslrWithholding: () => called++,
++      );
++
++      await tester.tap(find.byKey(const Key('document_islr_button')));
++      expect(called, 1);
++    });
++
++    testWidgets('without the router callback there is no ISLR action', (
++      tester,
++    ) async {
++      await _pump(tester, document: fullDoc());
++
++      expect(find.byKey(const Key('document_islr_button')), findsNothing);
++    });
++
++    testWidgets('an issued invoice never offers the ISLR action', (
++      tester,
++    ) async {
++      await _pump(tester, document: _issued(), onIslrWithholding: () {});
++
++      expect(find.byKey(const Key('document_islr_button')), findsNothing);
++    });
++
+     testWidgets('no withholding action when it is already issued', (
+       tester,
+     ) async {
+-- 
+2.56.1.windows.1
+

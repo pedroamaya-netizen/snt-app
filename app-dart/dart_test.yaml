@@ -1,0 +1,17 @@
+# Configuracion del runner de tests.
+tags:
+  # Tests que pegan al ambiente de desarrollo real (test/live/).
+  #
+  # El tag solo se **declara** aca, no se marca como `skip`: un `skip` gana
+  # incluso sobre `--tags live`, con lo cual estos tests no correrian nunca y el
+  # runner lo reportaria como "All tests skipped", que es facil de pasar por
+  # alto. Quien los excluye es `make test`, con `--exclude-tags live`.
+  #
+  # Se corren a mano cuando backend libera o cambia un endpoint:
+  #
+  #     make test-live
+  #
+  # Lo que cubren es lo unico que ningun mock puede cubrir: que los tipos de
+  # respuesta declarados en `AuthApi` —texto plano, PNG, booleano crudo— sean
+  # los que el servidor manda de verdad.
+  live:

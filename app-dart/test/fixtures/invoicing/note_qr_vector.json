@@ -1,0 +1,109 @@
+{
+  "descripcion": "Vector del contrato del QR de notas (web -> app SENIAT), v3 del 10-12-2026 (v2 del 10-12-2026, v1 del 24-11-2026; la web emite siempre v3). seniat://app/nota?d=<base64url sin relleno del JSON UTF-8>. Claves en orden v,t,f,(j),m,k,(i|a),c. j = tipo de ajuste (DEVOLUCION, ANULACION, ERROR_PRECIO), solo y obligatorio en la nota de credito; en la de debito no va. m = en NC el motivo libre (1 a 250 unidades UTF-16, recortado, sin saltos de linea); en ND uno de sus tres motivos fijos. i = [[linea, cantidad entera 1..99999, centimos sin IVA de cada uno]]; a:1 = anulacion (todas las lineas de la factura tal cual, j = ANULACION); c = total con IVA en centimos (base de cada alicuota = suma de cantidad x centimos; IVA redondeado mitad hacia arriba sobre esa base: G 16, R 8, A 31, E 0). Tope del enlace: 1370 caracteres (QR version 30, correccion M, modo byte; hasta el 10-12-2026 era 666, version 20). El mismo contrato lo prueba app-contribuyente-mobile: no cambiarlo sin avisar.",
+  "topeCaracteres": 1370,
+  "factura": {
+    "id": "3f2b8c1e-5a4d-4e7b-9c21-7d0e6a1b2c3d",
+    "preciosIncluyenIva": false,
+    "totalCentimos": 19348000,
+    "lineas": [
+      {
+        "linea": 1,
+        "descripcion": "Honorarios profesionales por servicios de diseño UX/UI",
+        "cantidad": 1,
+        "precio": 140000,
+        "alicuota": "G",
+        "monto": 140000
+      },
+      {
+        "linea": 2,
+        "descripcion": "Mantenimiento mensual",
+        "cantidad": 1,
+        "precio": 1000,
+        "alicuota": "R",
+        "monto": 1000
+      },
+      {
+        "linea": 3,
+        "descripcion": "Taller de capacitación en diseño de producto (exento)",
+        "cantidad": 2,
+        "precio": 15000,
+        "alicuota": "E",
+        "monto": 30000
+      }
+    ]
+  },
+  "casos": [
+    {
+      "nombre": "nota de credito por lineas",
+      "json": "{\"v\":3,\"t\":\"NC\",\"f\":\"3f2b8c1e-5a4d-4e7b-9c21-7d0e6a1b2c3d\",\"j\":\"ERROR_PRECIO\",\"m\":\"Se cobró la tarifa vieja | ajuste de «honorarios»\",\"k\":\"9b1c2d3e-4f50-4a61-8b72-c3d4e5f60718\",\"i\":[[1,1,1250000],[2,1,333],[3,2,99]],\"c\":1450558}",
+      "url": "seniat://app/nota?d=eyJ2IjozLCJ0IjoiTkMiLCJmIjoiM2YyYjhjMWUtNWE0ZC00ZTdiLTljMjEtN2QwZTZhMWIyYzNkIiwiaiI6IkVSUk9SX1BSRUNJTyIsIm0iOiJTZSBjb2Jyw7MgbGEgdGFyaWZhIHZpZWphIHwgYWp1c3RlIGRlIMKraG9ub3Jhcmlvc8K7IiwiayI6IjliMWMyZDNlLTRmNTAtNGE2MS04YjcyLWMzZDRlNWY2MDcxOCIsImkiOltbMSwxLDEyNTAwMDBdLFsyLDEsMzMzXSxbMywyLDk5XV0sImMiOjE0NTA1NTh9",
+      "nota": {
+        "preciosIncluyenIva": false,
+        "items": [
+          {
+            "descripcion": "Honorarios profesionales por servicios de diseño UX/UI",
+            "cantidad": 1,
+            "precio": 12500,
+            "alicuota": "G"
+          },
+          {
+            "descripcion": "Mantenimiento mensual",
+            "cantidad": 1,
+            "precio": 3.33,
+            "alicuota": "R"
+          },
+          {
+            "descripcion": "Taller de capacitación en diseño de producto (exento)",
+            "cantidad": 2,
+            "precio": 0.99,
+            "alicuota": "E"
+          }
+        ]
+      }
+    },
+    {
+      "nombre": "nota de debito por lineas",
+      "json": "{\"v\":3,\"t\":\"ND\",\"f\":\"3f2b8c1e-5a4d-4e7b-9c21-7d0e6a1b2c3d\",\"m\":\"Intereses o cargos adicionales\",\"k\":\"0c6f2a4e-8d1b-4b3c-a5e7-9f8d7c6b5a41\",\"i\":[[2,3,5000]],\"c\":16200}",
+      "url": "seniat://app/nota?d=eyJ2IjozLCJ0IjoiTkQiLCJmIjoiM2YyYjhjMWUtNWE0ZC00ZTdiLTljMjEtN2QwZTZhMWIyYzNkIiwibSI6IkludGVyZXNlcyBvIGNhcmdvcyBhZGljaW9uYWxlcyIsImsiOiIwYzZmMmE0ZS04ZDFiLTRiM2MtYTVlNy05ZjhkN2M2YjVhNDEiLCJpIjpbWzIsMyw1MDAwXV0sImMiOjE2MjAwfQ",
+      "nota": {
+        "preciosIncluyenIva": false,
+        "items": [
+          {
+            "descripcion": "Mantenimiento mensual",
+            "cantidad": 3,
+            "precio": 50,
+            "alicuota": "R"
+          }
+        ]
+      }
+    },
+    {
+      "nombre": "anulacion",
+      "json": "{\"v\":3,\"t\":\"NC\",\"f\":\"3f2b8c1e-5a4d-4e7b-9c21-7d0e6a1b2c3d\",\"j\":\"ANULACION\",\"m\":\"Anulación de la operación\",\"k\":\"5e4d3c2b-1a09-4f8e-b7d6-c5b4a3928170\",\"a\":1,\"c\":19348000}",
+      "url": "seniat://app/nota?d=eyJ2IjozLCJ0IjoiTkMiLCJmIjoiM2YyYjhjMWUtNWE0ZC00ZTdiLTljMjEtN2QwZTZhMWIyYzNkIiwiaiI6IkFOVUxBQ0lPTiIsIm0iOiJBbnVsYWNpw7NuIGRlIGxhIG9wZXJhY2nDs24iLCJrIjoiNWU0ZDNjMmItMWEwOS00ZjhlLWI3ZDYtYzViNGEzOTI4MTcwIiwiYSI6MSwiYyI6MTkzNDgwMDB9",
+      "nota": {
+        "preciosIncluyenIva": false,
+        "items": [
+          {
+            "descripcion": "Honorarios profesionales por servicios de diseño UX/UI",
+            "cantidad": 1,
+            "precio": 140000,
+            "alicuota": "G"
+          },
+          {
+            "descripcion": "Mantenimiento mensual",
+            "cantidad": 1,
+            "precio": 1000,
+            "alicuota": "R"
+          },
+          {
+            "descripcion": "Taller de capacitación en diseño de producto (exento)",
+            "cantidad": 2,
+            "precio": 15000,
+            "alicuota": "E"
+          }
+        ]
+      }
+    }
+  ]
+}

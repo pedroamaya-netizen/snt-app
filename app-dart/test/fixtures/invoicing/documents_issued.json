@@ -1,0 +1,490 @@
+[
+  {
+    "id": "4cb08de2-0a74-4db2-b5e8-73e1812d9734",
+    "tipo": "FACTURA",
+    "tipoEtiqueta": "Factura",
+    "numero": "000040",
+    "numeroControl": "00000040",
+    "leyendaControl": "Nº de Control 00000040",
+    "estado": "EMITIDO",
+    "fechaEmision": "2026-10-30T07:31:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-30456789-1",
+      "nombre": "COMERCIAL LOS ANDES C.A.",
+      "domicilio": "AV. LAS AMÉRICAS, CC LAS TAPIAS, LOCAL 4, MÉRIDA, MÉRIDA",
+      "correo": "facturacion@comerciallosandes.example.test",
+      "telefono": "(0274) 555-9215",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Diseño de identidad visual",
+        "cantidad": 1,
+        "precio": 96500,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 96500
+      },
+      {
+        "linea": 2,
+        "descripcion": "Taller de capacitación en diseño de producto (exento)",
+        "cantidad": 2,
+        "precio": 15000,
+        "alicuota": "E",
+        "alicuotaEtiqueta": "Exento (E)",
+        "monto": 30000
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Pago móvil",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": "Banesco",
+    "tasaBcv": 650,
+    "equivalenteDivisas": 218.37,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 96500,
+      "baseReducida": 0,
+      "montoExento": 30000,
+      "ivaGeneral": 15440,
+      "ivaReducida": 0,
+      "ivaTotal": 15440,
+      "subtotal": 126500,
+      "total": 141940,
+      "igtf": 0,
+      "totalPagar": 141940
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": "bac6a003-ff8e-4d43-b7c1-5c809cfffc87",
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-9C41D7E2",
+      "firmante": "MARIANA ALEJANDRA SALAS ROJAS",
+      "metodo": "PIN",
+      "fecha": "2026-10-30T07:31:00-04:00"
+    },
+    "huella": "3489CCC49F7C9A40738A5E279CB318ABAFA16CA1D6FA6638AA5B331A213A4BA4",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000040&rif=V-12345678-9",
+    "acuse": {
+      "id": "AC-2026-000000042",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-30T07:31:00-04:00",
+      "huellaDocumento": "3489CCC49F7C9A40738A5E279CB318ABAFA16CA1D6FA6638AA5B331A213A4BA4"
+    }
+  },
+  {
+    "id": "bac6a003-ff8e-4d43-b7c1-5c809cfffc87",
+    "tipo": "PROFORMA",
+    "tipoEtiqueta": "Proforma",
+    "numero": "PF-000039",
+    "numeroControl": null,
+    "leyendaControl": null,
+    "estado": "PROFORMA_CONVERTIDA",
+    "fechaEmision": "2026-10-30T06:51:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-30456789-1",
+      "nombre": "COMERCIAL LOS ANDES C.A.",
+      "domicilio": "AV. LAS AMÉRICAS, CC LAS TAPIAS, LOCAL 4, MÉRIDA, MÉRIDA",
+      "correo": "facturacion@comerciallosandes.example.test",
+      "telefono": "(0274) 555-9215",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Diseño de identidad visual",
+        "cantidad": 1,
+        "precio": 96500,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 96500
+      },
+      {
+        "linea": 2,
+        "descripcion": "Taller de capacitación en diseño de producto (exento)",
+        "cantidad": 2,
+        "precio": 15000,
+        "alicuota": "E",
+        "alicuotaEtiqueta": "Exento (E)",
+        "monto": 30000
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Pago móvil",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": "Banesco",
+    "tasaBcv": 650,
+    "equivalenteDivisas": 218.37,
+    "vigenciaDias": 15,
+    "venceEl": "2026-11-14T06:51:00-04:00",
+    "totales": {
+      "baseGeneral": 96500,
+      "baseReducida": 0,
+      "montoExento": 30000,
+      "ivaGeneral": 15440,
+      "ivaReducida": 0,
+      "ivaTotal": 15440,
+      "subtotal": 126500,
+      "total": 141940,
+      "igtf": 0,
+      "totalPagar": 141940
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": null,
+    "facturaId": "4cb08de2-0a74-4db2-b5e8-73e1812d9734",
+    "firma": null,
+    "huella": "F9386332E1F28DA49DEC212B69ADF3B51B19B32D14585E2D0098531396867CED",
+    "qrUrl": null,
+    "acuse": null
+  },
+  {
+    "id": "34fcc48a-f55e-4492-93ec-bfe7068aa678",
+    "tipo": "NOTA_CREDITO",
+    "tipoEtiqueta": "Nota de crédito",
+    "numero": "000045",
+    "numeroControl": "00000045",
+    "leyendaControl": "Nº de Control 00000045",
+    "estado": "EMITIDO",
+    "fechaEmision": "2026-10-28T15:24:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-30987654-1",
+      "nombre": "COMERCIAL ORIENTE C.A.",
+      "domicilio": "AV. 5 DE JULIO, EDIF. ORIENTE, PB, PUERTO LA CRUZ, ANZOÁTEGUI",
+      "correo": null,
+      "telefono": "(0281) 555-0000",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Honorarios profesionales por servicios de diseño UX/UI",
+        "cantidad": 2,
+        "precio": 140000,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 280000
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Transferencia bancaria",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": null,
+    "tasaBcv": 650,
+    "equivalenteDivisas": 499.69,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 280000,
+      "baseReducida": 0,
+      "montoExento": 0,
+      "ivaGeneral": 44800,
+      "ivaReducida": 0,
+      "ivaTotal": 44800,
+      "subtotal": 280000,
+      "total": 324800,
+      "igtf": 0,
+      "totalPagar": 324800
+    },
+    "referencia": {
+      "id": "4f43799a-2e14-48cb-89e2-136a5c43854d",
+      "tipo": "FACTURA",
+      "numero": "000039",
+      "numeroControl": "00000039",
+      "fechaEmision": "2026-10-28T12:24:00-04:00",
+      "total": 4176.27
+    },
+    "motivo": "Anulación de la operación",
+    "proformaId": null,
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-9C41D7E2",
+      "firmante": "MARIANA ALEJANDRA SALAS ROJAS",
+      "metodo": "PIN",
+      "fecha": "2026-10-28T15:24:00-04:00"
+    },
+    "huella": "AA92A584AF6D6BFEA975DCA03C962D443D06C139AB1BC07EA5C1803710C59F03",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000045&rif=V-12345678-9",
+    "acuse": {
+      "id": "AC-2026-000000047",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-28T15:24:00-04:00",
+      "huellaDocumento": "AA92A584AF6D6BFEA975DCA03C962D443D06C139AB1BC07EA5C1803710C59F03"
+    }
+  },
+  {
+    "id": "4f43799a-2e14-48cb-89e2-136a5c43854d",
+    "tipo": "FACTURA",
+    "tipoEtiqueta": "Factura",
+    "numero": "000039",
+    "numeroControl": "00000039",
+    "leyendaControl": "Nº de Control 00000039",
+    "estado": "ANULADO",
+    "fechaEmision": "2026-10-28T12:24:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-30987654-1",
+      "nombre": "COMERCIAL ORIENTE C.A.",
+      "domicilio": "AV. 5 DE JULIO, EDIF. ORIENTE, PB, PUERTO LA CRUZ, ANZOÁTEGUI",
+      "correo": null,
+      "telefono": "(0281) 555-0000",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Honorarios profesionales por servicios de diseño UX/UI",
+        "cantidad": 2,
+        "precio": 140000,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 280000
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Transferencia bancaria",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": "Banco Mercantil",
+    "tasaBcv": 650,
+    "equivalenteDivisas": 499.69,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 280000,
+      "baseReducida": 0,
+      "montoExento": 0,
+      "ivaGeneral": 44800,
+      "ivaReducida": 0,
+      "ivaTotal": 44800,
+      "subtotal": 280000,
+      "total": 324800,
+      "igtf": 0,
+      "totalPagar": 324800
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": "2e4d920b-b92c-4390-bc80-ab3c87fb1cc5",
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-9C41D7E2",
+      "firmante": "MARIANA ALEJANDRA SALAS ROJAS",
+      "metodo": "PIN",
+      "fecha": "2026-10-28T12:24:00-04:00"
+    },
+    "huella": "CB7AFA16F35377A59A9E523B50278809D2E7ACF763CED8611B751E57DB9211B3",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000039&rif=V-12345678-9",
+    "acuse": {
+      "id": "AC-2026-000000041",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-28T12:24:00-04:00",
+      "huellaDocumento": "CB7AFA16F35377A59A9E523B50278809D2E7ACF763CED8611B751E57DB9211B3"
+    },
+    "anulacion": {
+      "codigo": "04",
+      "motivo": "Emisión duplicada",
+      "detalle": "Se emitió dos veces la misma factura por un error al cargarla.",
+      "fecha": "2026-10-28T15:24:00-04:00",
+      "por": "MARIANA ALEJANDRA SALAS ROJAS",
+      "notaCreditoId": "34fcc48a-f55e-4492-93ec-bfe7068aa678",
+      "notaCreditoNumero": "000045"
+    }
+  },
+  {
+    "id": "ea112e20-8297-4140-b394-51313e06f477",
+    "tipo": "PROFORMA",
+    "tipoEtiqueta": "Proforma",
+    "numero": "PF-000040",
+    "numeroControl": null,
+    "leyendaControl": null,
+    "estado": "PROFORMA_VIGENTE",
+    "fechaEmision": "2026-10-28T11:00:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-30456789-1",
+      "nombre": "COMERCIAL LOS ANDES C.A.",
+      "domicilio": "AV. LAS AMÉRICAS, CC LAS TAPIAS, LOCAL 4, MÉRIDA, MÉRIDA",
+      "correo": "facturacion@comerciallosandes.example.test",
+      "telefono": "(0274) 555-9215",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Sistema de diseño: componentes y documentación",
+        "cantidad": 1,
+        "precio": 151900,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 151900
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Transferencia bancaria",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": null,
+    "tasaBcv": 650,
+    "equivalenteDivisas": 271.08,
+    "vigenciaDias": 20,
+    "venceEl": "2026-11-17T11:00:00-04:00",
+    "totales": {
+      "baseGeneral": 151900,
+      "baseReducida": 0,
+      "montoExento": 0,
+      "ivaGeneral": 24304,
+      "ivaReducida": 0,
+      "ivaTotal": 24304,
+      "subtotal": 151900,
+      "total": 176204,
+      "igtf": 0,
+      "totalPagar": 176204
+    },
+    "referencia": null,
+    "motivo": null,
+    "proformaId": null,
+    "facturaId": null,
+    "firma": null,
+    "huella": "0A1F803D50BD84BE8074DA36FDDD89680646884F622AA8B4DF30077A5049A025",
+    "qrUrl": null,
+    "acuse": null
+  },
+  {
+    "id": "2b5bff13-1bb2-47fd-94d1-35906b87cb39",
+    "tipo": "NOTA_DEBITO",
+    "tipoEtiqueta": "Nota de débito",
+    "numero": "000044",
+    "numeroControl": "00000044",
+    "leyendaControl": "Nº de Control 00000044",
+    "estado": "EMITIDO",
+    "fechaEmision": "2026-10-21T02:42:00-04:00",
+    "lugarEmision": "Caracas",
+    "emisor": {
+      "rif": "V-12345678-9",
+      "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+      "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+      "correo": "mariana@example.test",
+      "telefono": "(0414) 555-0000",
+      "especial": null
+    },
+    "receptor": {
+      "rif": "J-30987654-1",
+      "nombre": "COMERCIAL ORIENTE C.A.",
+      "domicilio": "AV. 5 DE JULIO, EDIF. ORIENTE, PB, PUERTO LA CRUZ, ANZOÁTEGUI",
+      "correo": null,
+      "telefono": "(0281) 555-0000",
+      "especial": false
+    },
+    "items": [
+      {
+        "linea": 1,
+        "descripcion": "Intereses por mora (10 días)",
+        "cantidad": 1,
+        "precio": 4100,
+        "alicuota": "G",
+        "alicuotaEtiqueta": "16 % (general)",
+        "monto": 4100
+      }
+    ],
+    "preciosIncluyenIva": false,
+    "formaPago": "BOLIVARES",
+    "medioPago": "Transferencia bancaria",
+    "condicionPago": "CONTADO",
+    "diasCredito": null,
+    "banco": null,
+    "tasaBcv": 650,
+    "equivalenteDivisas": 7.32,
+    "vigenciaDias": null,
+    "venceEl": null,
+    "totales": {
+      "baseGeneral": 4100,
+      "baseReducida": 0,
+      "montoExento": 0,
+      "ivaGeneral": 656,
+      "ivaReducida": 0,
+      "ivaTotal": 656,
+      "subtotal": 4100,
+      "total": 4756,
+      "igtf": 0,
+      "totalPagar": 4756
+    },
+    "referencia": {
+      "id": "f0d59a5d-a92e-4a5a-bd48-ad2cd92cba08",
+      "tipo": "FACTURA",
+      "numero": "000033",
+      "numeroControl": "00000033",
+      "fechaEmision": "2026-10-17T23:42:00-04:00"
+    },
+    "motivo": "Intereses o cargos adicionales",
+    "proformaId": null,
+    "facturaId": null,
+    "firma": {
+      "certificado": "FE-2026-9C41D7E2",
+      "firmante": "MARIANA ALEJANDRA SALAS ROJAS",
+      "metodo": "PIN",
+      "fecha": "2026-10-21T02:42:00-04:00"
+    },
+    "huella": "F73CAE0C955D531A6BC71D17420705029FDD552B4322C50A76CA05269D1A82FF",
+    "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000044&rif=V-12345678-9",
+    "acuse": {
+      "id": "AC-2026-000000046",
+      "estado": "ACEPTADO",
+      "fechaRecepcion": "2026-10-21T02:42:00-04:00",
+      "huellaDocumento": "F73CAE0C955D531A6BC71D17420705029FDD552B4322C50A76CA05269D1A82FF"
+    }
+  }
+]

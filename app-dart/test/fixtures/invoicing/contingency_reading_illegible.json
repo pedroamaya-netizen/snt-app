@@ -1,0 +1,40 @@
+{
+  "lectura": {
+    "legible": false,
+    "numero": {
+      "valor": "",
+      "confianza": 0
+    },
+    "control": {
+      "valor": "",
+      "confianza": 0
+    },
+    "fecha": {
+      "valor": "",
+      "confianza": 0
+    },
+    "rifReceptor": {
+      "valor": "",
+      "confianza": 0
+    },
+    "nombreReceptor": {
+      "valor": "",
+      "confianza": 0
+    },
+    "rifEmisor": {
+      "valor": "",
+      "confianza": 0
+    },
+    "nombreEmisor": {
+      "valor": "",
+      "confianza": 0
+    },
+    "items": [],
+    "totalPapel": {
+      "valor": 0,
+      "confianza": 0
+    },
+    "umbralConfianza": 0.85
+  },
+  "duplicado": null
+}

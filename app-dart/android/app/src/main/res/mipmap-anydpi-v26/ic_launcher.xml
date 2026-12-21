@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Icono adaptativo (API 26+). Sin este archivo, Android 8 y posteriores meten el
+  PNG cuadrado dentro de un circulo blanco y el resultado es un icono chico con
+  un halo que no es de la marca.
+
+  El frente es el isotipo del paquete del disenador (2026-12-04), ya centrado
+  dentro de la zona segura de 66dp sobre un lienzo transparente de 108dp: va a
+  lienzo completo, sin margen. El fondo es blanco plano, como el del icono
+  heredado y el de iOS.
+
+  **No lleva <monochrome>**, que es la capa del icono tematico de Android 13.
+  Esa capa tinta el drawable por su canal alfa, y en un solo color las tres S
+  del isotipo se funden en una mancha sin la separacion entre bandas. Decidido
+  con Ezequiel el 2026-12-04: sin icono tematico, la app se sigue viendo a
+  color con los iconos tematicos activados.
+-->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+</adaptive-icon>

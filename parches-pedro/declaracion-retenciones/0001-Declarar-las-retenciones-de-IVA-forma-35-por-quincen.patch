@@ -1,0 +1,1461 @@
+From ff860d88cb2df052e4d93238f74aa941473e8362 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 12:20:37 -0400
+Subject: [PATCH] Declarar las retenciones de IVA (forma 35) por quincena, con
+ firma, desde Libros
+
+Tarjeta del agente debajo del TXT: comprobantes y total retenido de la quincena,
+presentar o sustituir con la hoja de firma. Lo fiscal lo decide el core; contrato
+propuesto: GET/POST /api/invoicing/declarations/withholdings, por acordar.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  23 +
+ .../invoicing/data/declarations_api.dart      |  62 +++
+ .../data/dtos/vat_declaration_dto.dart        |  26 ++
+ .../domain/declarations_repository.dart       |  24 +
+ .../entities/withholding_declaration.dart     |  61 +++
+ .../domain/vat_declaration_logic.dart         |  53 +++
+ .../presentation/declarations_notifier.dart   | 125 +++++
+ .../presentation/declarations_notifier.g.dart | 141 ++++++
+ .../screens/invoicing_books_screen.dart       |   3 +
+ .../widgets/form35_declaration_card.dart      | 172 +++++++
+ .../invoicing/declarations_test_support.dart  |  72 +++
+ .../invoicing/vat_declaration_test.dart       |  39 +-
+ .../withholding_declaration_test.dart         | 438 ++++++++++++++++++
+ 13 files changed, 1205 insertions(+), 34 deletions(-)
+ create mode 100644 lib/features/invoicing/domain/entities/withholding_declaration.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/form35_declaration_card.dart
+ create mode 100644 test/features/invoicing/declarations_test_support.dart
+ create mode 100644 test/features/invoicing/withholding_declaration_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 69e419c..e07c04d 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2359,3 +2359,26 @@ core. Lo de pagarla (planilla, banco) no se toca: sigue en «Pagar por internet
+   `domain/declarations_repository.dart`, `data/declarations_api.dart`, `data/dtos/vat_declaration_dto.dart`,
+   `presentation/declarations_notifier.dart`, `presentation/widgets/vat_declaration_card.dart`. Pruebas:
+   `test/features/invoicing/vat_declaration_test.dart`.
++
++## Declarar las retenciones de IVA, forma 35 (C3, 19/12/2026)
++
++En Libros → **Compras**, solo para el agente de retención, debajo del TXT aparece `Form35DeclarationCard`: se elige
++la quincena (1 al 15 o 16 al fin), se ve **cuántos comprobantes** entran y **cuánto retenido**, y «Presentar la
++forma 35» abre la hoja de firma compartida. Presentada, muestra estado, número de planilla y fecha, y ofrece
++«Presentar una sustitutiva» si el core lo permite. **La app no decide nada fiscal**: qué comprobantes entran, si la
++quincena terminó y si se puede sustituir lo dice el core. Lo que te retuvieron **como proveedor** no tiene
++declaración aparte: va en la planilla 99030 (casillas 54, 66 y 55) y en el libro de ventas.
++
++- **Lo que se firma** (`withholdingDeclarationSigningIntent`): `DECLARACION_RETENCIONES`, `forma=35`, `periodo`,
++  `quincena`, `comprobantes`, `monto` (retenido, en céntimos), `sustitutiva` y la `llave`. Si el agente emitió otro
++  comprobante mientras revisaba, el core rechaza con `MONTO_DESACTUALIZADO`.
++- **⚠ Contrato propuesto, por acordar con Guillermo y Teo** (`DeclarationPaths.withholdings`):
++  - `GET /api/invoicing/declarations/withholdings?periodo=AAAAMM&quincena=1|2` → `{ periodo, quincena,
++    comprobantes, totalRetenido, declaracion?, puedePresentar, puedeSustituir, motivo? }`. Con 404 la tarjeta se
++    oculta; con `NO_ES_AGENTE_RETENCION` tampoco se ve.
++  - `POST` mismo path con `Idempotency-Key`: `{ periodo, quincena, comprobantes, montoRetenido (Bs.), sustitutiva,
++    pin | firmaDispositivo }` → la declaración presentada (misma forma que la del IVA). Códigos que la app explica:
++    `QUINCENA_NO_TERMINADA`, `SIN_COMPROBANTES`, `MONTO_DESACTUALIZADO`, `DECLARACION_YA_PRESENTADA`.
++- Archivos: `domain/entities/withholding_declaration.dart`, ampliaciones en `declarations_repository.dart`,
++  `declarations_api.dart`, `vat_declaration_dto.dart`, `vat_declaration_logic.dart` y `declarations_notifier.dart`,
++  más `presentation/widgets/form35_declaration_card.dart`. Pruebas: `withholding_declaration_test.dart`.
+diff --git a/lib/features/invoicing/data/declarations_api.dart b/lib/features/invoicing/data/declarations_api.dart
+index ad8b78d..7465679 100644
+--- a/lib/features/invoicing/data/declarations_api.dart
++++ b/lib/features/invoicing/data/declarations_api.dart
+@@ -5,6 +5,8 @@ import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
+ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/signing.dart';
+ 
+ /// [DeclarationsRepository] contra el core, detras del api-gateway.
+@@ -72,6 +74,62 @@ class DeclarationsApi implements DeclarationsRepository {
+     );
+   }
+ 
++  @override
++  Future<Result<WithholdingDeclarationState?>> withholdings(
++    String period,
++    Fortnight fortnight,
++  ) async {
++    if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
++    final result =
++        await _send<Map<String, dynamic>, WithholdingDeclarationState?>(
++          () => _dio.get<Map<String, dynamic>>(
++            DeclarationPaths.withholdings,
++            queryParameters: {'periodo': period, 'quincena': fortnight.value},
++          ),
++          (body) => VatDeclarationDto.withholdings(body, period, fortnight),
++        );
++    return switch (result) {
++      Error(failure: NotFoundFailure()) => const Success(null),
++      _ => result,
++    };
++  }
++
++  @override
++  Future<Result<VatDeclaration>> presentWithholdings({
++    required String period,
++    required Fortnight fortnight,
++    required int voucherCount,
++    required int withheldCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) {
++    if (!_validPeriod.hasMatch(period)) {
++      return Future.value(const Error(_invalidPeriod));
++    }
++    return _send<Map<String, dynamic>, VatDeclaration>(
++      () => _dio.post<Map<String, dynamic>>(
++        DeclarationPaths.withholdings,
++        data: {
++          'periodo': period,
++          'quincena': fortnight.value,
++          'comprobantes': voucherCount,
++          'montoRetenido': withheldCents / 100,
++          'sustitutiva': substitute,
++          ...switch (authorization) {
++            KeyAuthorization(:final key) => {'pin': key},
++            DeviceAuthorization(:final signature) => {
++              'firmaDispositivo': signature,
++            },
++          },
++        },
++        options: Options(headers: {'Idempotency-Key': idempotencyKey}),
++      ),
++      VatDeclarationDto.declarationOf,
++      failureOf: facturadorSigningFailure,
++    );
++  }
++
+   Future<Result<T>> _send<B, T>(
+     Future<Response<B>> Function() request,
+     T Function(B body) parse, {
+@@ -99,4 +157,8 @@ abstract final class DeclarationPaths {
+   /// `GET ?periodo=` (estado) y `POST` (presentar) →
+   /// `/api/v1/me/declaraciones/iva`.
+   static const vat = '/api/invoicing/declarations/vat';
++
++  /// `GET ?periodo=&quincena=` (estado) y `POST` (presentar la forma 35) →
++  /// `/api/v1/me/declaraciones/retenciones`. Solo agentes.
++  static const withholdings = '/api/invoicing/declarations/withholdings';
+ }
+diff --git a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+index bead922..a26ae00 100644
+--- a/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
++++ b/lib/features/invoicing/data/dtos/vat_declaration_dto.dart
+@@ -1,5 +1,7 @@
+ import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+ 
+ /// Mapeo de las respuestas de declaraciones de IVA del core a las entidades.
+ /// Se escribe a mano, como los demas DTO de listas y mapas.
+@@ -19,6 +21,30 @@ abstract final class VatDeclarationDto {
+     );
+   }
+ 
++  /// `GET` de la forma 35: `{ periodo, quincena, comprobantes,
++  /// totalRetenido, declaracion?, puedePresentar, puedeSustituir, motivo? }`.
++  static WithholdingDeclarationState withholdings(
++    Map<String, dynamic> json,
++    String period,
++    Fortnight fortnight,
++  ) {
++    final declaration = json['declaracion'];
++    return WithholdingDeclarationState(
++      period: period,
++      fortnight: fortnight,
++      voucherCount: (json['comprobantes'] as num?)?.toInt() ?? 0,
++      withheldCents: json['totalRetenido'] == null
++          ? 0
++          : centsOf(json['totalRetenido']),
++      declaration: declaration is Map<String, dynamic>
++          ? declarationOf(declaration)
++          : null,
++      canPresent: json['puedePresentar'] == true,
++      canSubstitute: json['puedeSustituir'] == true,
++      reason: json['motivo'] as String?,
++    );
++  }
++
+   /// Una declaracion: `{ id, periodo, estado, montoAPagar, fechaPresentacion,
+   /// numeroPlanilla?, sustitutiva? }`. Un estado desconocido es un
+   /// `FormatException`: sin el no se sabe si falta pagar.
+diff --git a/lib/features/invoicing/domain/declarations_repository.dart b/lib/features/invoicing/domain/declarations_repository.dart
+index 987eccf..5158194 100644
+--- a/lib/features/invoicing/domain/declarations_repository.dart
++++ b/lib/features/invoicing/domain/declarations_repository.dart
+@@ -1,5 +1,7 @@
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/signing.dart';
+ 
+ /// Declaraciones del contribuyente de la sesion (el RIF sale del token).
+@@ -25,4 +27,26 @@ abstract interface class DeclarationsRepository {
+     required ConversionAuthorization authorization,
+     required String idempotencyKey,
+   });
++
++  /// Lo que el core dice de la forma 35 (retenciones de IVA) de la
++  /// [fortnight] del mes [period]. Solo agentes: si no lo es, `Error` con
++  /// codigo `NO_ES_AGENTE_RETENCION`. `null` si el core todavia no publica
++  /// este servicio.
++  Future<Result<WithholdingDeclarationState?>> withholdings(
++    String period,
++    Fortnight fortnight,
++  );
++
++  /// Presenta la forma 35 de la [fortnight] de [period] con los
++  /// [voucherCount] comprobantes y lo retenido [withheldCents] que el agente
++  /// vio y firmo. Lo demas, como en [presentVat].
++  Future<Result<VatDeclaration>> presentWithholdings({
++    required String period,
++    required Fortnight fortnight,
++    required int voucherCount,
++    required int withheldCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  });
+ }
+diff --git a/lib/features/invoicing/domain/entities/withholding_declaration.dart b/lib/features/invoicing/domain/entities/withholding_declaration.dart
+new file mode 100644
+index 0000000..3397f02
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/withholding_declaration.dart
+@@ -0,0 +1,61 @@
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++
++/// Lo que el core dice de la declaracion de retenciones de IVA (forma 35) de
++/// una quincena del agente: cuanto hay para declarar y si ya se presento. La
++/// app no decide nada de eso: lo lee.
++///
++/// La declaracion presentada tiene la misma forma que la del IVA
++/// ([VatDeclaration]): estado, planilla, fecha y monto (aqui, lo retenido).
++class WithholdingDeclarationState {
++  /// Crea el estado.
++  const WithholdingDeclarationState({
++    required this.period,
++    required this.fortnight,
++    this.voucherCount = 0,
++    this.withheldCents = 0,
++    this.declaration,
++    this.canPresent = false,
++    this.canSubstitute = false,
++    this.reason,
++    this.justPresented = false,
++  });
++
++  /// El mes, `AAAAMM`.
++  final String period;
++
++  /// La quincena.
++  final Fortnight fortnight;
++
++  /// Los comprobantes que entran en la declaracion.
++  final int voucherCount;
++
++  /// Lo retenido en esos comprobantes, en centimos de bolivar.
++  final int withheldCents;
++
++  /// La declaracion vigente de la quincena, o `null` si no se ha presentado.
++  final VatDeclaration? declaration;
++
++  /// Si el core deja presentarla ahora.
++  final bool canPresent;
++
++  /// Si el core deja presentar una sustitutiva.
++  final bool canSubstitute;
++
++  /// Por que no se puede presentar (texto del core), si no se puede.
++  final String? reason;
++
++  /// Si se acaba de presentar en esta pantalla.
++  final bool justPresented;
++
++  /// Un estado con la [declaration] recien presentada.
++  WithholdingDeclarationState presented(VatDeclaration declaration) =>
++      WithholdingDeclarationState(
++        period: period,
++        fortnight: fortnight,
++        voucherCount: voucherCount,
++        withheldCents: withheldCents,
++        declaration: declaration,
++        justPresented: true,
++      );
++}
+diff --git a/lib/features/invoicing/domain/vat_declaration_logic.dart b/lib/features/invoicing/domain/vat_declaration_logic.dart
+index 65c8361..8d88452 100644
+--- a/lib/features/invoicing/domain/vat_declaration_logic.dart
++++ b/lib/features/invoicing/domain/vat_declaration_logic.dart
+@@ -1,4 +1,5 @@
+ import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
+ 
+ /// El texto que firma el telefono al presentar la declaracion de IVA, tal
+ /// cual lo arma el core (UTF-8, sin salto final):
+@@ -46,3 +47,55 @@ String vatDeclarationFailureMessage(Failure failure) => switch (failure.code) {
+         'declaración.',
+   _ => failure.message,
+ };
++
++/// El texto que firma el telefono al presentar la forma 35 (retenciones de
++/// IVA) de una quincena, tal cual lo arma el core (UTF-8, sin salto final):
++///
++/// ```text
++/// DECLARACION_RETENCIONES
++/// forma=35
++/// periodo=<AAAAMM>
++/// quincena=<1|2>
++/// comprobantes=<cuantos>
++/// monto=<retenido en centimos>
++/// sustitutiva=<true|false>
++/// llave=<Idempotency-Key>
++/// ```
++///
++/// Lleva cuantos comprobantes y cuanto retenido: lo firmado es lo que se ve,
++/// y si el agente emitio otro comprobante mientras revisaba, el core rechaza.
++String withholdingDeclarationSigningIntent({
++  required String period,
++  required Fortnight fortnight,
++  required int voucherCount,
++  required int withheldCents,
++  required bool substitute,
++  required String idempotencyKey,
++}) => [
++  'DECLARACION_RETENCIONES',
++  'forma=35',
++  'periodo=$period',
++  'quincena=${fortnight.value}',
++  'comprobantes=$voucherCount',
++  'monto=$withheldCents',
++  'sustitutiva=$substitute',
++  'llave=$idempotencyKey',
++].join('\n');
++
++/// El texto para el agente de un fallo al presentar la forma 35. Los codigos
++/// los decide el core; los que no son de la forma 35 salen como en
++/// [vatDeclarationFailureMessage].
++String withholdingDeclarationFailureMessage(Failure failure) =>
++    switch (failure.code) {
++      'QUINCENA_NO_TERMINADA' =>
++        'La quincena todavía no termina: la forma 35 se presenta cuando '
++            'cierra.',
++      'SIN_COMPROBANTES' =>
++        'No hay comprobantes de retención en esta quincena.',
++      'MONTO_DESACTUALIZADO' =>
++        'Emitiste o cambiaste comprobantes mientras revisabas. Vuelve a '
++            'abrir la quincena y revisa el total.',
++      'DECLARACION_YA_PRESENTADA' =>
++        'Esta quincena ya tiene una forma 35 presentada.',
++      _ => vatDeclarationFailureMessage(failure),
++    };
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.dart b/lib/features/invoicing/presentation/declarations_notifier.dart
+index 865f446..155dfb7 100644
+--- a/lib/features/invoicing/presentation/declarations_notifier.dart
++++ b/lib/features/invoicing/presentation/declarations_notifier.dart
+@@ -5,6 +5,8 @@ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/features/invoicing/data/declarations_api.dart';
+ import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/note_logic.dart';
+ import 'package:seniat/features/invoicing/domain/signing.dart';
+ import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
+@@ -126,3 +128,126 @@ class VatDeclarationNotifier extends _$VatDeclarationNotifier {
+     }
+   }
+ }
++
++/// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++/// core dice de ella y, con [present], la presentacion firmada. `null` si el
++/// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++/// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++@Riverpod(retry: _noAutoRetry)
++class WithholdingDeclarationNotifier extends _$WithholdingDeclarationNotifier {
++  /// Una llave por solicitud (cifras y tipo): un reintento tras un fallo la
++  /// reusa y otra cifra estrena otra.
++  String? _idempotencyKey;
++  String? _keyScope;
++
++  @override
++  Future<WithholdingDeclarationState?> build(
++    String period,
++    Fortnight fortnight,
++  ) async {
++    requireInvoicingAccount(ref);
++    return switch (await ref
++        .watch(declarationsRepositoryProvider)
++        .withholdings(period, fortnight)) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(failure),
++    };
++  }
++
++  /// Pide la biometria del sistema antes de firmar.
++  Future<String?> confirmBiometrics() => confirmBiometricsBeforeSigning(
++    ref,
++    reason: 'Confirma que eres tú para firmar la forma 35',
++  );
++
++  /// Firma y presenta la forma 35 con los [voucherCount] comprobantes y lo
++  /// [withheldCents] que se vieron. Con la llave del telefono se firma
++  /// `withholdingDeclarationSigningIntent`; si no, autoriza la clave [key],
++  /// que no se guarda.
++  ///
++  /// Al presentarse deja la declaracion en el estado y devuelve
++  /// `SignAccepted`. Si cambiaron los comprobantes o ya estaba presentada,
++  /// recarga.
++  Future<SignResult> present({
++    required int voucherCount,
++    required int withheldCents,
++    required String key,
++    bool substitute = false,
++  }) async {
++    final period = this.period;
++    final fortnight = this.fortnight;
++    final scope = '$voucherCount|$withheldCents|$substitute';
++    if (_keyScope != scope) _idempotencyKey = null;
++    _keyScope = scope;
++    final usedKey = _idempotencyKey ??= newIdempotencyKey();
++    final ConversionAuthorization authorization;
++    switch (await conversionAuthorization(
++      ref,
++      key: key,
++      fingerprint: withholdingDeclarationSigningIntent(
++        period: period,
++        fortnight: fortnight,
++        voucherCount: voucherCount,
++        withheldCents: withheldCents,
++        substitute: substitute,
++        idempotencyKey: usedKey,
++      ),
++      reconfirmReason: 'Confirma que eres tú para firmar la forma 35',
++      prompt: const SigningKeyPrompt(
++        title: 'Firmar la forma 35',
++        subtitle: 'Confirma que eres tú con tu huella o tu rostro',
++      ),
++    )) {
++      case Success(:final value):
++        authorization = value;
++      case Error(:final failure):
++        return SignFailed(failure.message);
++    }
++    final result = await ref
++        .read(declarationsRepositoryProvider)
++        .presentWithholdings(
++          period: period,
++          fortnight: fortnight,
++          voucherCount: voucherCount,
++          withheldCents: withheldCents,
++          substitute: substitute,
++          authorization: authorization,
++          idempotencyKey: usedKey,
++        );
++    switch (result) {
++      case Success(:final value):
++        _idempotencyKey = null;
++        _keyScope = null;
++        final current = state.value;
++        state = AsyncData(
++          (current ??
++                  WithholdingDeclarationState(
++                    period: period,
++                    fortnight: fortnight,
++                    voucherCount: voucherCount,
++                    withheldCents: withheldCents,
++                  ))
++              .presented(value),
++        );
++        return const SignAccepted();
++      case Error(:final failure):
++        onSigningFailure(ref, failure);
++        if (failure.code == 'DECLARACION_YA_PRESENTADA' ||
++            failure.code == 'MONTO_DESACTUALIZADO') {
++          ref.invalidateSelf();
++        }
++        final detail = signingErrorDetail(failure.cause);
++        return switch (failure.code) {
++          'PIN_INVALIDO' => SignWrongKey(
++            message: failure.message,
++            attemptsLeft: detail?.attemptsLeft,
++          ),
++          'PIN_BLOQUEADO' => SignLocked(
++            message: failure.message,
++            until: detail?.lockedUntil,
++          ),
++          _ => SignFailed(withholdingDeclarationFailureMessage(failure)),
++        };
++    }
++  }
++}
+diff --git a/lib/features/invoicing/presentation/declarations_notifier.g.dart b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+index a73d18f..630231e 100644
+--- a/lib/features/invoicing/presentation/declarations_notifier.g.dart
++++ b/lib/features/invoicing/presentation/declarations_notifier.g.dart
+@@ -180,3 +180,144 @@ abstract class _$VatDeclarationNotifier
+     element.handleCreate(ref, () => build(_$args));
+   }
+ }
++
++/// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++/// core dice de ella y, con [present], la presentacion firmada. `null` si el
++/// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++/// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++
++@ProviderFor(WithholdingDeclarationNotifier)
++final withholdingDeclarationProvider = WithholdingDeclarationNotifierFamily._();
++
++/// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++/// core dice de ella y, con [present], la presentacion firmada. `null` si el
++/// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++/// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++final class WithholdingDeclarationNotifierProvider
++    extends
++        $AsyncNotifierProvider<
++          WithholdingDeclarationNotifier,
++          WithholdingDeclarationState?
++        > {
++  /// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++  /// core dice de ella y, con [present], la presentacion firmada. `null` si el
++  /// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++  /// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++  WithholdingDeclarationNotifierProvider._({
++    required WithholdingDeclarationNotifierFamily super.from,
++    required (String, Fortnight) super.argument,
++  }) : super(
++         retry: _noAutoRetry,
++         name: r'withholdingDeclarationProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$withholdingDeclarationNotifierHash();
++
++  @override
++  String toString() {
++    return r'withholdingDeclarationProvider'
++        ''
++        '$argument';
++  }
++
++  @$internal
++  @override
++  WithholdingDeclarationNotifier create() => WithholdingDeclarationNotifier();
++
++  @override
++  bool operator ==(Object other) {
++    return other is WithholdingDeclarationNotifierProvider &&
++        other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$withholdingDeclarationNotifierHash() =>
++    r'add07d8fb28001ca0d897d3a66eba06ea0b90fb7';
++
++/// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++/// core dice de ella y, con [present], la presentacion firmada. `null` si el
++/// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++/// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++
++final class WithholdingDeclarationNotifierFamily extends $Family
++    with
++        $ClassFamilyOverride<
++          WithholdingDeclarationNotifier,
++          AsyncValue<WithholdingDeclarationState?>,
++          WithholdingDeclarationState?,
++          FutureOr<WithholdingDeclarationState?>,
++          (String, Fortnight)
++        > {
++  WithholdingDeclarationNotifierFamily._()
++    : super(
++        retry: _noAutoRetry,
++        name: r'withholdingDeclarationProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++  /// core dice de ella y, con [present], la presentacion firmada. `null` si el
++  /// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++  /// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++
++  WithholdingDeclarationNotifierProvider call(
++    String period,
++    Fortnight fortnight,
++  ) => WithholdingDeclarationNotifierProvider._(
++    argument: (period, fortnight),
++    from: this,
++  );
++
++  @override
++  String toString() => r'withholdingDeclarationProvider';
++}
++
++/// La forma 35 (retenciones de IVA) de una quincena del agente: lo que el
++/// core dice de ella y, con [present], la presentacion firmada. `null` si el
++/// core todavia no publica el servicio (la tarjeta se oculta); si la cuenta
++/// no es agente, el `build` falla con `NO_ES_AGENTE_RETENCION`.
++
++abstract class _$WithholdingDeclarationNotifier
++    extends $AsyncNotifier<WithholdingDeclarationState?> {
++  late final _$args = ref.$arg as (String, Fortnight);
++  String get period => _$args.$1;
++  Fortnight get fortnight => _$args.$2;
++
++  FutureOr<WithholdingDeclarationState?> build(
++    String period,
++    Fortnight fortnight,
++  );
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref =
++        this.ref
++            as $Ref<
++              AsyncValue<WithholdingDeclarationState?>,
++              WithholdingDeclarationState?
++            >;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<
++                AsyncValue<WithholdingDeclarationState?>,
++                WithholdingDeclarationState?
++              >,
++              AsyncValue<WithholdingDeclarationState?>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, () => build(_$args.$1, _$args.$2));
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+index 79dc42d..3afa766 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+@@ -29,6 +29,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/book_entry_row.da
+ import 'package:seniat/features/invoicing/presentation/widgets/book_period_field.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_status_banner.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_totals_section.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/form35_declaration_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/form35_txt_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/forma30_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/forma99030_card.dart';
+@@ -317,6 +318,8 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+           if (_kind == BookKind.purchases) ...[
+             Form35TxtCard(period: data.period),
+             const SizedBox(height: AppSpacing.sm),
++            Form35DeclarationCard(period: data.period),
++            const SizedBox(height: AppSpacing.sm),
+           ],
+           if (book == null)
+             InfoBanner.info(
+diff --git a/lib/features/invoicing/presentation/widgets/form35_declaration_card.dart b/lib/features/invoicing/presentation/widgets/form35_declaration_card.dart
+new file mode 100644
+index 0000000..0370697
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/form35_declaration_card.dart
+@@ -0,0 +1,172 @@
++import 'dart:async';
++
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/core/async/single_flight.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/core/widgets/segmented_choice.dart';
++import 'package:seniat/features/invoicing/domain/books_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/device_signer.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/sign_sheet.dart';
++import 'package:seniat/features/invoicing/presentation/withholding_providers.dart';
++
++/// «Declarar las retenciones (forma 35)»: para el agente de retencion, la
++/// quincena elegida del mes [period] con sus comprobantes y lo retenido, y
++/// «Presentar la forma 35» con la hoja de firma compartida ([SignSheet]).
++/// Presentada, muestra su estado, planilla y fecha.
++///
++/// La app no decide nada fiscal: cuantos comprobantes entran, si la quincena
++/// se puede presentar o sustituir y por que no, lo dice el core. Se oculta si
++/// la cuenta no es agente ([isWithholdingAgentProvider]), si el core todavia
++/// no publica el servicio o si la consulta falla (el TXT de arriba sigue).
++class Form35DeclarationCard extends ConsumerStatefulWidget {
++  /// Crea la tarjeta.
++  const Form35DeclarationCard({required this.period, super.key});
++
++  /// El mes del libro que se ve (`AAAAMM`).
++  final String period;
++
++  @override
++  ConsumerState<Form35DeclarationCard> createState() =>
++      _Form35DeclarationCardState();
++}
++
++class _Form35DeclarationCardState extends ConsumerState<Form35DeclarationCard> {
++  /// Evita abrir dos hojas de firma con un doble toque.
++  final SingleFlight _signing = SingleFlight();
++
++  Fortnight _fortnight = Fortnight.first;
++
++  Future<void> _present(
++    WithholdingDeclarationState state, {
++    required bool substitute,
++  }) async {
++    final notifier = ref.read(
++      withholdingDeclarationProvider(state.period, state.fortnight).notifier,
++    );
++    final device = await settleHasDeviceCertificate(
++      ref.read(hasDeviceCertificateProvider.future),
++    );
++    if (!mounted) return;
++    await SignSheet.show(
++      context,
++      requiresKey: !device,
++      title: 'Firmar la forma 35',
++      rows: [
++        ('Declaración', 'Retenciones de IVA · forma 35'),
++        ('Mes', periodName(state.period)),
++        ('Quincena', state.fortnight.label),
++        ('Tipo', substitute ? 'Sustitutiva' : 'Original'),
++        ('Comprobantes', '${state.voucherCount}'),
++        ('Total retenido', formatCents(state.withheldCents)),
++      ],
++      onBiometrics: notifier.confirmBiometrics,
++      onSign: (key) => notifier.present(
++        voucherCount: state.voucherCount,
++        withheldCents: state.withheldCents,
++        key: key,
++        substitute: substitute,
++      ),
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final agent = ref.watch(isWithholdingAgentProvider).value ?? false;
++    if (!agent) return const SizedBox.shrink();
++    final state = ref
++        .watch(withholdingDeclarationProvider(widget.period, _fortnight))
++        .value;
++    return AppCard(
++      key: const Key('form35_declaration_card'),
++      showBorder: true,
++      showShadow: false,
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        spacing: AppSpacing.sm,
++        children: [
++          const Text(
++            'Declarar las retenciones (forma 35)',
++            style: AppTypography.cardTitle,
++          ),
++          const Text(
++            'Se presenta por quincena, con los comprobantes que emitiste.',
++            style: AppTypography.cardDescription,
++          ),
++          SegmentedChoice<Fortnight>(
++            options: const [
++              (Fortnight.first, '1 al 15'),
++              (Fortnight.second, '16 al fin'),
++            ],
++            selected: _fortnight,
++            onSelected: (value) => setState(() => _fortnight = value),
++            keyOf: (value) => 'form35_declaration_choice_${value.value}',
++          ),
++          if (state != null) ..._body(state),
++        ],
++      ),
++    );
++  }
++
++  List<Widget> _body(WithholdingDeclarationState state) {
++    final declaration = state.declaration;
++    return [
++      if (state.justPresented)
++        const InfoBanner.success(
++          key: Key('form35_declaration_presented'),
++          title: 'Forma 35 presentada',
++          message: 'La firmamos con tu certificado y quedó registrada.',
++        ),
++      NoteFacts(
++        key: const Key('form35_declaration_facts'),
++        [
++          if (declaration != null) ...[
++            ('Estado', declaration.status.label),
++            if (declaration.formNumber case final number?)
++              ('Planilla Nº', number),
++            if (declaration.isSubstitute) ('Tipo', 'Sustitutiva'),
++            ('Presentada', formatShortDate(declaration.submittedAt)),
++          ],
++          ('Comprobantes', '${state.voucherCount}'),
++          ('Total retenido', formatCents(state.withheldCents)),
++        ],
++        strongLast: true,
++      ),
++      if (declaration == null && !state.canPresent)
++        if (state.reason case final reason?)
++          InfoBanner.info(
++            key: const Key('form35_declaration_reason'),
++            title: 'Todavía no se puede presentar',
++            message: reason,
++          ),
++      if (declaration == null && state.canPresent)
++        AppButton.primary(
++          key: const Key('form35_declaration_present'),
++          label: 'Presentar la forma 35',
++          icon: LucideIcons.shieldCheck,
++          onPressed: () => unawaited(
++            _signing.run(() => _present(state, substitute: false)),
++          ),
++        ),
++      if (declaration != null && state.canSubstitute)
++        AppButton.secondary(
++          key: const Key('form35_declaration_substitute'),
++          label: 'Presentar una sustitutiva',
++          icon: LucideIcons.shieldCheck,
++          onPressed: () =>
++              unawaited(_signing.run(() => _present(state, substitute: true))),
++        ),
++    ];
++  }
++}
+diff --git a/test/features/invoicing/declarations_test_support.dart b/test/features/invoicing/declarations_test_support.dart
+new file mode 100644
+index 0000000..89db6f2
+--- /dev/null
++++ b/test/features/invoicing/declarations_test_support.dart
+@@ -0,0 +1,72 @@
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++
++/// Repositorio de declaraciones que responde lo que se le configure y apunta
++/// cada presentacion en [calls].
++class FakeDeclarations implements DeclarationsRepository {
++  /// Lo que responde la consulta del IVA.
++  VatDeclarationState? current;
++
++  /// Lo que responde la consulta de la forma 35.
++  WithholdingDeclarationState? currentWithholdings;
++
++  /// Respuestas de las presentaciones, una por llamada y en orden.
++  final answers = <Result<VatDeclaration>>[];
++
++  /// Las presentaciones recibidas.
++  final calls = <Map<String, Object?>>[];
++
++  @override
++  Future<Result<VatDeclarationState?>> vat(String period) async =>
++      Success(current);
++
++  @override
++  Future<Result<VatDeclaration>> presentVat({
++    required String period,
++    required int amountCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'period': period,
++      'amountCents': amountCents,
++      'substitute': substitute,
++      'authorization': authorization,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++
++  @override
++  Future<Result<WithholdingDeclarationState?>> withholdings(
++    String period,
++    Fortnight fortnight,
++  ) async => Success(currentWithholdings);
++
++  @override
++  Future<Result<VatDeclaration>> presentWithholdings({
++    required String period,
++    required Fortnight fortnight,
++    required int voucherCount,
++    required int withheldCents,
++    required bool substitute,
++    required ConversionAuthorization authorization,
++    required String idempotencyKey,
++  }) async {
++    calls.add({
++      'period': period,
++      'fortnight': fortnight,
++      'voucherCount': voucherCount,
++      'withheldCents': withheldCents,
++      'substitute': substitute,
++      'authorization': authorization,
++      'idempotencyKey': idempotencyKey,
++    });
++    return answers.removeAt(0);
++  }
++}
+diff --git a/test/features/invoicing/vat_declaration_test.dart b/test/features/invoicing/vat_declaration_test.dart
+index 57bd5d7..b47f919 100644
+--- a/test/features/invoicing/vat_declaration_test.dart
++++ b/test/features/invoicing/vat_declaration_test.dart
+@@ -13,7 +13,6 @@ import 'package:seniat/core/network/error_interceptor.dart';
+ import 'package:seniat/core/theme/app_theme.dart';
+ import 'package:seniat/features/invoicing/data/declarations_api.dart';
+ import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
+-import 'package:seniat/features/invoicing/domain/declarations_repository.dart';
+ import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
+ import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
+ import 'package:seniat/features/invoicing/domain/signing.dart';
+@@ -24,38 +23,10 @@ import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/vat_declaration_card.dart';
+ 
+ import '../../support/fake_signing_key_service.dart';
++import 'declarations_test_support.dart';
+ 
+ class _MockDio extends Mock implements Dio {}
+ 
+-/// Repositorio de declaraciones que responde lo que se le configure.
+-class _FakeDeclarations implements DeclarationsRepository {
+-  VatDeclarationState? current;
+-  final answers = <Result<VatDeclaration>>[];
+-  final calls = <Map<String, Object?>>[];
+-
+-  @override
+-  Future<Result<VatDeclarationState?>> vat(String period) async =>
+-      Success(current);
+-
+-  @override
+-  Future<Result<VatDeclaration>> presentVat({
+-    required String period,
+-    required int amountCents,
+-    required bool substitute,
+-    required ConversionAuthorization authorization,
+-    required String idempotencyKey,
+-  }) async {
+-    calls.add({
+-      'period': period,
+-      'amountCents': amountCents,
+-      'substitute': substitute,
+-      'authorization': authorization,
+-      'idempotencyKey': idempotencyKey,
+-    });
+-    return answers.removeAt(0);
+-  }
+-}
+-
+ final _declaration = VatDeclaration(
+   id: 'd-1',
+   period: '202610',
+@@ -300,13 +271,13 @@ void main() {
+   });
+ 
+   group('VatDeclarationNotifier', () {
+-    late _FakeDeclarations repository;
++    late FakeDeclarations repository;
+     late FakeSigningKeyService keys;
+     late ProviderContainer container;
+     var hasDevice = false;
+ 
+     setUp(() {
+-      repository = _FakeDeclarations()
++      repository = FakeDeclarations()
+         ..current = const VatDeclarationState(
+           period: '202610',
+           canPresent: true,
+@@ -433,7 +404,7 @@ void main() {
+   });
+ 
+   group('VatDeclarationCard', () {
+-    late _FakeDeclarations repository;
++    late FakeDeclarations repository;
+ 
+     Future<void> pump(WidgetTester tester) async {
+       tester.view.physicalSize = const Size(400, 1600);
+@@ -465,7 +436,7 @@ void main() {
+       await tester.pumpAndSettle();
+     }
+ 
+-    setUp(() => repository = _FakeDeclarations());
++    setUp(() => repository = FakeDeclarations());
+ 
+     testWidgets('sin servicio en el core no se dibuja', (tester) async {
+       await pump(tester);
+diff --git a/test/features/invoicing/withholding_declaration_test.dart b/test/features/invoicing/withholding_declaration_test.dart
+new file mode 100644
+index 0000000..8b9862f
+--- /dev/null
++++ b/test/features/invoicing/withholding_declaration_test.dart
+@@ -0,0 +1,438 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/device/device_providers.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/features/invoicing/data/declarations_api.dart';
++import 'package:seniat/features/invoicing/data/dtos/vat_declaration_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/vat_declaration.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding.dart';
++import 'package:seniat/features/invoicing/domain/entities/withholding_declaration.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++import 'package:seniat/features/invoicing/domain/vat_declaration_logic.dart';
++import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/declarations_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/form35_declaration_card.dart';
++import 'package:seniat/features/invoicing/presentation/withholding_providers.dart';
++
++import '../../support/fake_signing_key_service.dart';
++import 'declarations_test_support.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++final _declaration = VatDeclaration(
++  id: 'f-1',
++  period: '202610',
++  status: VatDeclarationStatus.pendingPayment,
++  amountCents: 2160000,
++  submittedAt: DateTime(2026, 11, 3),
++  formNumber: '35-202610-1-000001',
++);
++
++const _account = InvoicingAccount(
++  taxId: 'J401234567',
++  name: 'MANUFACTURAS ARAGUA C.A.',
++);
++
++const _ready = WithholdingDeclarationState(
++  period: '202610',
++  fortnight: Fortnight.first,
++  voucherCount: 3,
++  withheldCents: 2160000,
++  canPresent: true,
++);
++
++void main() {
++  group('la intencion que se firma', () {
++    test('lleva forma, mes, quincena, comprobantes, monto, tipo y llave', () {
++      expect(
++        withholdingDeclarationSigningIntent(
++          period: '202610',
++          fortnight: Fortnight.second,
++          voucherCount: 3,
++          withheldCents: 2160000,
++          substitute: false,
++          idempotencyKey: 'k-1',
++        ),
++        'DECLARACION_RETENCIONES\nforma=35\nperiodo=202610\nquincena=2\n'
++        'comprobantes=3\nmonto=2160000\nsustitutiva=false\nllave=k-1',
++      );
++    });
++
++    test('otra quincena firma otro texto', () {
++      String intent(Fortnight f) => withholdingDeclarationSigningIntent(
++        period: '202610',
++        fortnight: f,
++        voucherCount: 1,
++        withheldCents: 1,
++        substitute: false,
++        idempotencyKey: 'k',
++      );
++
++      expect(intent(Fortnight.first), isNot(intent(Fortnight.second)));
++    });
++  });
++
++  group('los fallos al presentar la forma 35', () {
++    String message(String code) => withholdingDeclarationFailureMessage(
++      ValidationFailure(message: 'del core', code: code),
++    );
++
++    test('los de la quincena se explican', () {
++      expect(message('QUINCENA_NO_TERMINADA'), contains('quincena'));
++      expect(message('SIN_COMPROBANTES'), contains('No hay comprobantes'));
++      expect(message('MONTO_DESACTUALIZADO'), contains('comprobantes'));
++      expect(message('DECLARACION_YA_PRESENTADA'), contains('forma 35'));
++    });
++
++    test('los de la firma caen en los del IVA y el resto sale tal cual', () {
++      expect(message('CERTIFICADO_REQUERIDO'), contains('certificado'));
++      expect(message('OTRO'), 'del core');
++    });
++  });
++
++  test('VatDeclarationDto.withholdings lee el resumen y la declaracion', () {
++    final state = VatDeclarationDto.withholdings(
++      {
++        'periodo': '202610',
++        'quincena': 1,
++        'comprobantes': 3,
++        'totalRetenido': 21600,
++        'declaracion': {
++          'id': 'f-1',
++          'periodo': '202610',
++          'estado': 'PENDIENTE_PAGO',
++          'montoAPagar': 21600,
++          'fechaPresentacion': '2026-11-03T10:00:00-04:00',
++        },
++        'puedePresentar': false,
++        'puedeSustituir': true,
++      },
++      '202610',
++      Fortnight.first,
++    );
++
++    expect(state.voucherCount, 3);
++    expect(state.withheldCents, 2160000);
++    expect(state.declaration!.status, VatDeclarationStatus.pendingPayment);
++    expect(state.canSubstitute, isTrue);
++  });
++
++  group('DeclarationsApi forma 35', () {
++    late _MockDio dio;
++    late DeclarationsApi api;
++
++    setUp(() {
++      dio = _MockDio();
++      api = DeclarationsApi(dio);
++    });
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: DeclarationPaths.withholdings),
++    );
++
++    test('consulta la quincena del mes', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.withholdings,
++          queryParameters: {'periodo': '202610', 'quincena': 2},
++        ),
++      ).thenAnswer(
++        (_) async => ok({'comprobantes': 2, 'puedePresentar': true}),
++      );
++
++      final result = await api.withholdings('202610', Fortnight.second);
++
++      final state = (result as Success<WithholdingDeclarationState?>).value!;
++      expect(state.voucherCount, 2);
++      expect(state.fortnight, Fortnight.second);
++    });
++
++    test('con 404 el core aun no la tiene: responde null, sin fallo', () async {
++      final options = RequestOptions(path: DeclarationPaths.withholdings);
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(statusCode: 404, requestOptions: options),
++      );
++      when(
++        () => dio.get<Map<String, dynamic>>(
++          DeclarationPaths.withholdings,
++          queryParameters: {'periodo': '202610', 'quincena': 1},
++        ),
++      ).thenThrow(exception.copyWith(error: failureFrom(exception)));
++
++      final result = await api.withholdings('202610', Fortnight.first);
++
++      expect((result as Success<WithholdingDeclarationState?>).value, isNull);
++    });
++
++    test('presenta con cifras, clave y llave de idempotencia', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.withholdings,
++          data: any(named: 'data'),
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer(
++        (_) async => ok({
++          'id': 'f-1',
++          'periodo': '202610',
++          'estado': 'PENDIENTE_PAGO',
++          'montoAPagar': 21600,
++          'fechaPresentacion': '2026-11-03T10:00:00-04:00',
++        }),
++      );
++
++      final result = await api.presentWithholdings(
++        period: '202610',
++        fortnight: Fortnight.first,
++        voucherCount: 3,
++        withheldCents: 2160000,
++        substitute: false,
++        authorization: const ConversionAuthorization.key('Clave-123'),
++        idempotencyKey: 'k-1',
++      );
++
++      expect((result as Success<VatDeclaration>).value.id, 'f-1');
++      final captured = verify(
++        () => dio.post<Map<String, dynamic>>(
++          DeclarationPaths.withholdings,
++          data: captureAny(named: 'data'),
++          options: captureAny(named: 'options'),
++        ),
++      ).captured;
++      expect(captured[0], {
++        'periodo': '202610',
++        'quincena': 1,
++        'comprobantes': 3,
++        'montoRetenido': 21600.0,
++        'sustitutiva': false,
++        'pin': 'Clave-123',
++      });
++      expect(
++        (captured[1] as Options).headers,
++        containsPair('Idempotency-Key', 'k-1'),
++      );
++    });
++  });
++
++  group('WithholdingDeclarationNotifier', () {
++    late FakeDeclarations repository;
++    late ProviderContainer container;
++
++    setUp(() {
++      repository = FakeDeclarations()..currentWithholdings = _ready;
++      container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++        ],
++      );
++      addTearDown(container.dispose);
++      container.listen(
++        withholdingDeclarationProvider('202610', Fortnight.first),
++        (_, _) {},
++      );
++    });
++
++    Future<SignResult> present({int count = 3, int cents = 2160000}) =>
++        container
++            .read(
++              withholdingDeclarationProvider(
++                '202610',
++                Fortnight.first,
++              ).notifier,
++            )
++            .present(voucherCount: count, withheldCents: cents, key: 'Clave');
++
++    test('presentar deja la declaracion y conserva las cifras', () async {
++      await container.read(
++        withholdingDeclarationProvider('202610', Fortnight.first).future,
++      );
++      repository.answers.add(Success(_declaration));
++
++      final result = await present();
++
++      expect(result, isA<SignAccepted>());
++      expect(repository.calls.single['voucherCount'], 3);
++      expect(repository.calls.single['withheldCents'], 2160000);
++      expect(repository.calls.single['fortnight'], Fortnight.first);
++      final state = container
++          .read(withholdingDeclarationProvider('202610', Fortnight.first))
++          .value!;
++      expect(state.declaration!.formNumber, '35-202610-1-000001');
++      expect(state.voucherCount, 3);
++      expect(state.justPresented, isTrue);
++    });
++
++    test('un reintento reusa la llave; otras cifras estrenan otra', () async {
++      await container.read(
++        withholdingDeclarationProvider('202610', Fortnight.first).future,
++      );
++      const wrong = ValidationFailure(message: 'x', code: 'PIN_INVALIDO');
++      repository.answers.addAll([
++        const Error(wrong),
++        const Error(wrong),
++        const Error(wrong),
++      ]);
++
++      await present();
++      await present();
++      await present(count: 4);
++
++      final used = [for (final c in repository.calls) c['idempotencyKey']];
++      expect(used[0], used[1]);
++      expect(used[2], isNot(used[0]));
++    });
++
++    test('MONTO_DESACTUALIZADO se explica en palabras del agente', () async {
++      await container.read(
++        withholdingDeclarationProvider('202610', Fortnight.first).future,
++      );
++      repository.answers.add(
++        const Error(
++          ValidationFailure(message: 'x', code: 'MONTO_DESACTUALIZADO'),
++        ),
++      );
++
++      final result = await present();
++
++      expect((result as SignFailed).message, contains('comprobantes'));
++    });
++  });
++
++  group('Form35DeclarationCard', () {
++    late FakeDeclarations repository;
++
++    Future<void> pump(WidgetTester tester, {bool agent = true}) async {
++      tester.view.physicalSize = const Size(400, 1800);
++      tester.view.devicePixelRatio = 1;
++      addTearDown(tester.view.reset);
++      final container = ProviderContainer(
++        overrides: [
++          hasDeviceCertificateProvider.overrideWith((ref) async => false),
++          signingKeyServiceProvider.overrideWithValue(FakeSigningKeyService()),
++          biometricServiceProvider.overrideWithValue(CountingBiometrics()),
++          declarationsRepositoryProvider.overrideWithValue(repository),
++          invoicingAccountProvider.overrideWithValue(_account),
++          isWithholdingAgentProvider.overrideWith((ref) async => agent),
++        ],
++      );
++      addTearDown(container.dispose);
++      await tester.pumpWidget(
++        UncontrolledProviderScope(
++          container: container,
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: const Scaffold(
++              body: SingleChildScrollView(
++                child: Form35DeclarationCard(period: '202610'),
++              ),
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    setUp(() => repository = FakeDeclarations());
++
++    testWidgets('quien no es agente no la ve', (tester) async {
++      repository.currentWithholdings = _ready;
++      await pump(tester, agent: false);
++
++      expect(find.byKey(const Key('form35_declaration_card')), findsNothing);
++    });
++
++    testWidgets('muestra comprobantes y total, y firma con esas cifras', (
++      tester,
++    ) async {
++      repository
++        ..currentWithholdings = _ready
++        ..answers.add(Success(_declaration));
++      await pump(tester);
++
++      expect(find.byKey(const Key('form35_declaration_facts')), findsOne);
++      expect(find.text('3'), findsOneWidget);
++      expect(find.text('Bs. 21.600,00'), findsOneWidget);
++
++      await tester.tap(find.byKey(const Key('form35_declaration_present')));
++      await tester.pumpAndSettle();
++      expect(find.text('Firmar la forma 35'), findsOneWidget);
++      expect(find.text('Retenciones de IVA · forma 35'), findsOneWidget);
++      expect(find.text('1 al 15'), findsWidgets);
++
++      await tester.tap(find.byKey(const Key('sign_sheet_start')));
++      await tester.pumpAndSettle();
++      await tester.enterText(
++        find.byKey(const Key('sign_sheet_key')),
++        'Clave-123',
++      );
++      await tester.pump();
++      await tester.tap(find.byKey(const Key('sign_sheet_confirm')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('form35_declaration_presented')), findsOne);
++      expect(find.text('Pendiente de pago'), findsOneWidget);
++      expect(find.byKey(const Key('form35_declaration_present')), findsNothing);
++      expect(repository.calls.single['withheldCents'], 2160000);
++    });
++
++    testWidgets('si no se puede, dice por que y no ofrece firmar', (
++      tester,
++    ) async {
++      repository.currentWithholdings = const WithholdingDeclarationState(
++        period: '202610',
++        fortnight: Fortnight.first,
++        reason: 'La quincena todavía no termina.',
++      );
++      await pump(tester);
++
++      expect(find.text('La quincena todavía no termina.'), findsOneWidget);
++      expect(find.byKey(const Key('form35_declaration_present')), findsNothing);
++    });
++
++    testWidgets('cambiar de quincena pide la otra', (tester) async {
++      repository.currentWithholdings = _ready;
++      await pump(tester);
++
++      await tester.tap(find.byKey(const Key('form35_declaration_choice_2')));
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('form35_declaration_card')), findsOneWidget);
++      expect(find.byKey(const Key('form35_declaration_facts')), findsOneWidget);
++    });
++
++    testWidgets('presentada ofrece sustituir solo si el core deja', (
++      tester,
++    ) async {
++      repository.currentWithholdings = WithholdingDeclarationState(
++        period: '202610',
++        fortnight: Fortnight.first,
++        voucherCount: 3,
++        withheldCents: 2160000,
++        declaration: _declaration,
++        canSubstitute: true,
++      );
++      await pump(tester);
++
++      expect(find.byKey(const Key('form35_declaration_present')), findsNothing);
++      expect(
++        find.byKey(const Key('form35_declaration_substitute')),
++        findsOneWidget,
++      );
++    });
++  });
++}
+-- 
+2.56.1.windows.1
+

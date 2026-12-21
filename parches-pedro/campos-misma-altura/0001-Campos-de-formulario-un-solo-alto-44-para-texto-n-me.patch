@@ -1,0 +1,64 @@
+From 5e6b4d38382649ca7c0af445d24d7822d23a028b Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 15:06:24 -0400
+Subject: [PATCH 1/2] =?UTF-8?q?Campos=20de=20formulario:=20un=20solo=20alt?=
+ =?UTF-8?q?o=20(44)=20para=20texto,=20n=C3=BAmero=20y=20selectores?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+El selector de la letra del RIF medía 44 fijos y el campo del número quedaba más bajo. Se fija AppSizes.field en el tema (alto mínimo de todo campo) y el selector usa el mismo valor.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ lib/core/theme/app_spacing.dart             | 6 ++++++
+ lib/core/theme/app_theme.dart               | 2 ++
+ lib/core/widgets/document_number_field.dart | 2 +-
+ 3 files changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/lib/core/theme/app_spacing.dart b/lib/core/theme/app_spacing.dart
+index e5cc70e..c076336 100644
+--- a/lib/core/theme/app_spacing.dart
++++ b/lib/core/theme/app_spacing.dart
+@@ -65,6 +65,12 @@ abstract final class AppSizes {
+   /// Altura de botones e inputs. Por encima del minimo tactil de 48.
+   static const control = 56.0;
+ 
++  /// Alto de todo campo de formulario: texto, número, selector y buscador.
++  /// Es el `Campo` del kit v3 (44). Un campo y el selector que va a su lado
++  /// (la letra del RIF) no pueden tener alturas distintas: se fijan con este
++  /// valor.
++  static const field = 44.0;
++
+   /// Lado de la pieza de color con el icono de los avisos (`InfoBanner`).
+   static const alertMark = 36.0;
+ 
+diff --git a/lib/core/theme/app_theme.dart b/lib/core/theme/app_theme.dart
+index 28abce7..922dbd2 100644
+--- a/lib/core/theme/app_theme.dart
++++ b/lib/core/theme/app_theme.dart
+@@ -60,6 +60,8 @@ abstract final class AppTheme {
+         filled: true,
+         fillColor: AppColors.surfaceWhite,
+         isDense: true,
++        // Alto mínimo único: un campo de texto y un selector miden lo mismo.
++        constraints: const BoxConstraints(minHeight: AppSizes.field),
+         contentPadding: const EdgeInsets.symmetric(
+           horizontal: AppSpacing.sm,
+           vertical: 13,
+diff --git a/lib/core/widgets/document_number_field.dart b/lib/core/widgets/document_number_field.dart
+index 1ad501a..23cb03b 100644
+--- a/lib/core/widgets/document_number_field.dart
++++ b/lib/core/widgets/document_number_field.dart
+@@ -150,7 +150,7 @@ class DocumentNumberField extends StatelessWidget {
+                 borderRadius: BorderRadius.circular(AppRadius.input),
+                 child: Container(
+                   width: 72,
+-                  height: 44,
++                  height: AppSizes.field,
+                   padding: const EdgeInsets.symmetric(
+                     horizontal: AppSpacing.sm,
+                   ),
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>SeniatApp · demo local</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; font-family: system-ui, sans-serif; }
+    body { background: radial-gradient(ellipse at center, #f4f6fb 0%, #e6e9f2 100%); }
+    /* El teléfono es siempre de 390 x 844 (tamaño real de la app) y se escala para caber en la ventana,
+       como el prototipo: la app nunca se angosta ni parte palabras. */
+    .telefono {
+      position: absolute; left: 50%; top: 50%;
+      width: 414px; height: 868px; box-sizing: border-box;
+      border: 12px solid #1b2154; border-radius: 52px; background: #fff; overflow: hidden;
+      box-shadow: 0 24px 60px rgba(27, 33, 84, .18);
+      transform-origin: center center;
+      transform: translate(-50%, -50%) scale(var(--escala, 1));
+    }
+    iframe { display: block; width: 390px; height: 844px; border: 0; }
+    .nota {
+      position: fixed; right: 24px; bottom: 20px; max-width: 250px;
+      background: rgba(255, 255, 255, .85); border-radius: 12px; padding: 12px 14px;
+      color: #3a4466; font-size: 12.5px; line-height: 1.5; box-shadow: 0 6px 20px rgba(27, 33, 84, .08);
+    }
+    .nota b { color: #1b2154; }
+    @media (max-width: 900px) { .nota { display: none; } }
+  </style>
+</head>
+<body>
+  <div class="telefono"><iframe src="/" title="SeniatApp"></iframe></div>
+  <div class="nota">
+    <b>SeniatApp · demo local</b>: la app real con datos simulados.<br>
+    <b>Entrar:</b> toca «Iniciar sesión» (ya trae la cuenta demo).<br>
+    <b>Clave de firma:</b> <code>Fact#2026x</code><br>
+    Órdenes y guías: Facturación electrónica → Despachos.
+  </div>
+  <script>
+    function ajustar() {
+      var margen = 48;
+      var escala = Math.min(1, (innerHeight - margen) / 868, (innerWidth - 24) / 414);
+      document.documentElement.style.setProperty('--escala', escala);
+    }
+    addEventListener('resize', ajustar);
+    ajustar();
+  </script>
+</body>
+</html>

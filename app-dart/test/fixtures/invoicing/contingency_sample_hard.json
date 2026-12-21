@@ -1,0 +1,58 @@
+{
+  "id": "dificil",
+  "nombre": "Foto de ejemplo (letra difícil)",
+  "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 60 78\"><rect width=\"60\" height=\"78\" fill=\"#fbf8f0\"/></svg>",
+  "sha256": "ba678b4f804e49f31548aefe6d7f097b22dc091e88fe080c05b19a14a73d7248",
+  "lectura": {
+    "legible": true,
+    "numero": {
+      "valor": "000453",
+      "confianza": 0.91
+    },
+    "control": {
+      "valor": "00-000460",
+      "confianza": 0.64
+    },
+    "fecha": {
+      "valor": "2026-10-27",
+      "confianza": 0.79
+    },
+    "rifReceptor": {
+      "valor": "J-30987654-5",
+      "confianza": 0.61
+    },
+    "nombreReceptor": {
+      "valor": "COMERCIAL ORIENTE C.A.",
+      "confianza": 0.83
+    },
+    "rifEmisor": {
+      "valor": "J-00000002-2",
+      "confianza": 0.95
+    },
+    "nombreEmisor": {
+      "valor": "INVERSIONES ORINOCO DIGITAL, C.A.",
+      "confianza": 0.94
+    },
+    "items": [
+      {
+        "descripcion": "Mantenimiento de equipos de oficina",
+        "cantidad": 2,
+        "precio": 18500,
+        "alicuota": "G",
+        "confianza": 0.9
+      },
+      {
+        "descripcion": "Repuestos y materiales",
+        "cantidad": 1,
+        "precio": 5420,
+        "alicuota": "G",
+        "confianza": 0.58
+      }
+    ],
+    "totalPapel": {
+      "valor": 105792,
+      "confianza": 0.93
+    },
+    "umbralConfianza": 0.85
+  }
+}

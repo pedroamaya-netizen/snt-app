@@ -1,0 +1,2279 @@
+From db5c92b879684b30c1007013eb75a8a84f83e6a0 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 15:11:37 -0400
+Subject: [PATCH] =?UTF-8?q?Roles=20y=20permisos=20de=20la=20facturaci?=
+ =?UTF-8?q?=C3=B3n=20(los=20de=20la=20web)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Lee mi-acceso del core y atenúa o esconde lo que el rol no incluye:
+accesos del Inicio, pantallas por enlace (aviso «No tienes permiso»),
+notas, retenciones y conversión de proforma. Acceso en espera o
+rechazado: solo se explica y se puede volver a pedir. Sin dato del
+acceso no se restringe; el core valida cada acción.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  50 +++
+ lib/core/router/invoicing_routes.dart         | 285 ++++++++++-----
+ .../data/dtos/invoicing_access_dto.dart       |  29 ++
+ .../invoicing_access_repository_impl.dart     |  54 +++
+ .../domain/entities/invoicing_access.dart     | 133 +++++++
+ .../domain/invoicing_access_logic.dart        |  33 ++
+ .../domain/invoicing_access_repository.dart   |  18 +
+ .../invoicing_access_notifier.dart            |  74 ++++
+ .../invoicing_access_notifier.g.dart          | 254 +++++++++++++
+ .../screens/invoice_document_screen.dart      |   7 +
+ .../screens/invoicing_screen.dart             | 101 ++++-
+ .../widgets/invoicing_access_views.dart       | 157 ++++++++
+ .../widgets/invoicing_permission_gate.dart    |  39 ++
+ .../invoicing/invoicing_access_test.dart      | 345 ++++++++++++++++++
+ .../invoice_document_screen_test.dart         |  17 +
+ .../presentation/invoicing_screen_test.dart   | 186 ++++++++++
+ test/support/fake_invoicing_access.dart       |  50 +++
+ 17 files changed, 1719 insertions(+), 113 deletions(-)
+ create mode 100644 lib/features/invoicing/data/dtos/invoicing_access_dto.dart
+ create mode 100644 lib/features/invoicing/data/invoicing_access_repository_impl.dart
+ create mode 100644 lib/features/invoicing/domain/entities/invoicing_access.dart
+ create mode 100644 lib/features/invoicing/domain/invoicing_access_logic.dart
+ create mode 100644 lib/features/invoicing/domain/invoicing_access_repository.dart
+ create mode 100644 lib/features/invoicing/presentation/invoicing_access_notifier.dart
+ create mode 100644 lib/features/invoicing/presentation/invoicing_access_notifier.g.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/invoicing_access_views.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/invoicing_permission_gate.dart
+ create mode 100644 test/features/invoicing/invoicing_access_test.dart
+ create mode 100644 test/support/fake_invoicing_access.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..eda07ed 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,53 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Roles y permisos de la facturación (A3, 19/12/2026)
++
++La facturación de una **empresa** la usan varias personas con distintos roles;
++la app muestra o atenúa lo que el rol de la persona no incluye, igual que la
++web (y que el prototipo snt-app V2).
++
++- **Permisos** (`InvoicingPermission`, los 6 de «Personas y accesos»):
++  `VER_FACTURAS`, `CREAR_FACTURAS`, `EMITIR_NOTAS`, `GENERAR_RETENCIONES`,
++  `ADMINISTRAR_CERTIFICADO`, `GESTIONAR_PERSONAS`. Roles del core:
++  `SOLO_VISUALIZACION` (ver), `FACTURADOR` (ver, crear, notas, retenciones),
++  `ADMINISTRADOR` (todos), `PERSONALIZADO`, más `TITULAR` y
++  `REPRESENTANTE_LEGAL`. El rol es solo una etiqueta: decide la lista de
++  permisos.
++- **Contrato (el que ya usa la web):** `GET /api/v1/accesos/mi-acceso` →
++  `{ rif, razonSocial, estado: ACTIVO|PENDIENTE|RECHAZADO, rol,
++  representanteLegal, permisos[], representante: { nombre } }`, y
++  `POST /api/v1/accesos/mi-acceso/solicitud` para volver a pedir acceso tras
++  un rechazo. Un 404 o 501 es «el core no lo publica»: la app no restringe
++  nada. Un estado que la app no conoce se trata como pendiente.
++- **La app no es el control de seguridad.** Esconder o atenuar es comodidad;
++  el core vuelve a validar cada acción y responde 403 `PERMISO_DENEGADO` o
++  `ACCESO_EN_ESPERA` con su mensaje, que la app muestra tal cual. Por eso, sin
++  dato del acceso (cargando, error o core sin el endpoint) **no se restringe**,
++  como la web: ocultar de más dejaría sin trabajar a alguien por un fallo de
++  red. (Es lo contrario de `companyCan`, que falla cerrado: aquel decide
++  acciones de administración de la empresa.)
++- **Qué pide cada cosa** (el mismo mapa de la web):
++  - Facturar, Proforma, Con QR, Facturar con QR, Despachos, convertir una
++    proforma: `CREAR_FACTURAS`.
++  - Mi catálogo, Libros, lista y detalle de documentos: `VER_FACTURAS`.
++  - Nota de crédito o débito (y su QR): `EMITIR_NOTAS`.
++  - Comprobante de retención (lote y botón del documento):
++    `GENERAR_RETENCIONES`. Ver el ya emitido no lo pide.
++  - Certificado: `ADMINISTRAR_CERTIFICADO`.
++- **Dónde se nota:** en el Inicio de Facturación los accesos sin permiso quedan
++  atenuados con «Sin permiso», se esconde la tarjeta «Facturar» y el «+», y se
++  muestra el rol junto al RIF. Quien abre una pantalla por un enlace o una
++  notificación ve «No tienes permiso para esta pantalla» con el mensaje de la
++  web (`InvoicingPermissionGate` en `invoicing_routes`). Con el acceso en
++  **espera** o **rechazado** el Inicio solo explica («Tu acceso está en
++  espera») y, tras un rechazo, ofrece «Volver a pedir acceso».
++- **Persona natural:** factura por sí misma; el core responde titular con todos
++  los permisos.
++- **Fuera de alcance:** «Personas y accesos» (aprobar, invitar, cambiar
++  permisos) es de la web (`GESTIONAR_PERSONAS`); en la app esa gestión es la
++  de `features/company`, con otro contrato (`CompanyAction`). No se unificaron.
++- **A confirmar con el core:** que `/api/v1/accesos/mi-acceso` esté
++  desplegado en el gateway con el JWT de la app (la web lo usa), y si
++  `ANULAR_FACTURA` seguirá pidiendo `EMITIR_NOTAS`.
+diff --git a/lib/core/router/invoicing_routes.dart b/lib/core/router/invoicing_routes.dart
+index 096523e..d03e0dd 100644
+--- a/lib/core/router/invoicing_routes.dart
++++ b/lib/core/router/invoicing_routes.dart
+@@ -6,7 +6,9 @@ import 'package:go_router/go_router.dart';
+ import 'package:seniat/core/device/device_providers.dart';
+ import 'package:seniat/core/router/routes.dart';
+ import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
+ import 'package:seniat/features/invoicing/domain/proforma_qr.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_access_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/catalog_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/contingency_new_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/contingency_screen.dart';
+@@ -29,6 +31,7 @@ import 'package:seniat/features/invoicing/presentation/screens/quick_charge_scre
+ import 'package:seniat/features/invoicing/presentation/screens/withholding_batch_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/withholding_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/withholding_voucher_screen.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/invoicing_permission_gate.dart';
+ 
+ /// Rutas del modulo de facturacion.
+ ///
+@@ -227,28 +230,63 @@ abstract final class InvoicingRoutes {
+     bool fromQr = false,
+   }) {
+     final canPop = context.canPop();
+-    return InvoiceDocumentScreen(
+-      key: fromQr ? ValueKey(id) : null,
+-      documentId: id,
+-      fromQr: fromQr,
+-      onBack: canPop ? context.pop : () => context.go(Routes.home),
+-      onCreditNote: () =>
+-          unawaited(context.push(notePath(id, NoteKind.credit))),
+-      onDebitNote: () => unawaited(context.push(notePath(id, NoteKind.debit))),
+-      onConverted: (invoiceId) =>
+-          context.pushReplacement(documentPath(invoiceId)),
+-      onOpenInvoice: (invoiceId) =>
+-          context.pushReplacement(documentPath(invoiceId)),
+-      onWithholding: () => unawaited(context.push(withholdingPath(id))),
+-      onWithholdingVoucher: (voucherId) =>
+-          unawaited(context.push(withholdingVoucherPath(voucherId))),
+-      onNewDispatch: (type) =>
+-          unawaited(context.push(dispatchNewPath(type, invoiceId: id))),
+-      onDispatch: (dispatchId) =>
+-          unawaited(context.push(dispatchPath(dispatchId))),
++    // Las acciones que el rol no incluye quedan sin destino: el boton se
++    // atenua (notas) o no aparece (convertir, retener). UX; el core valida.
++    return Consumer(
++      builder: (context, ref, _) {
++        final mayNotes = ref.watch(
++          invoicingCanProvider(InvoicingPermission.issueNotes),
++        );
++        final mayCreate = ref.watch(
++          invoicingCanProvider(InvoicingPermission.createInvoices),
++        );
++        final mayWithhold = ref.watch(
++          invoicingCanProvider(InvoicingPermission.generateWithholdings),
++        );
++        return InvoiceDocumentScreen(
++          key: fromQr ? ValueKey(id) : null,
++          documentId: id,
++          fromQr: fromQr,
++          mayWithhold: mayWithhold,
++          onBack: canPop ? context.pop : () => context.go(Routes.home),
++          onCreditNote: mayNotes
++              ? () => unawaited(context.push(notePath(id, NoteKind.credit)))
++              : null,
++          onDebitNote: mayNotes
++              ? () => unawaited(context.push(notePath(id, NoteKind.debit)))
++              : null,
++          onConverted: mayCreate
++              ? (invoiceId) => context.pushReplacement(documentPath(invoiceId))
++              : null,
++          onOpenInvoice: (invoiceId) =>
++              context.pushReplacement(documentPath(invoiceId)),
++          onWithholding: () => unawaited(context.push(withholdingPath(id))),
++          onWithholdingVoucher: (voucherId) =>
++              unawaited(context.push(withholdingVoucherPath(voucherId))),
++          onNewDispatch: mayCreate
++              ? (type) => unawaited(
++                  context.push(dispatchNewPath(type, invoiceId: id)),
++                )
++              : null,
++          onDispatch: (dispatchId) =>
++              unawaited(context.push(dispatchPath(dispatchId))),
++        );
++      },
+     );
+   }
+ 
++  /// Deja pasar a [child] solo si el rol incluye [needs]; si no, explica el
++  /// permiso que falta y vuelve (ver `InvoicingPermissionGate`).
++  static Widget _guard(
++    BuildContext context,
++    List<InvoicingPermission> needs,
++    Widget child,
++  ) => InvoicingPermissionGate(
++    needs: needs,
++    onBack: context.canPop() ? context.pop : () => context.go(Routes.home),
++    child: child,
++  );
++
+   /// Construye las rutas.
+   static List<RouteBase> build() => [
+     GoRoute(
+@@ -273,14 +311,18 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: dispatches,
+-      builder: (context, state) => DispatchesScreen(
+-        onBack: context.canPop() ? context.pop : null,
+-        onDispatch: (id) => unawaited(context.push(dispatchPath(id))),
+-        onNewOrder: () => unawaited(
+-          context.push(dispatchNewPath(DispatchType.deliveryOrder)),
+-        ),
+-        onNewGuide: () => unawaited(
+-          context.push(dispatchNewPath(DispatchType.dispatchGuide)),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.createInvoices],
++        DispatchesScreen(
++          onBack: context.canPop() ? context.pop : null,
++          onDispatch: (id) => unawaited(context.push(dispatchPath(id))),
++          onNewOrder: () => unawaited(
++            context.push(dispatchNewPath(DispatchType.deliveryOrder)),
++          ),
++          onNewGuide: () => unawaited(
++            context.push(dispatchNewPath(DispatchType.dispatchGuide)),
++          ),
+         ),
+       ),
+     ),
+@@ -289,14 +331,18 @@ abstract final class InvoicingRoutes {
+       path: dispatchNew,
+       builder: (context, state) {
+         final params = state.uri.queryParameters;
+-        return DispatchNewScreen(
+-          type: params[dispatchTypeParam] == dispatchGuideValue
+-              ? DispatchType.dispatchGuide
+-              : DispatchType.deliveryOrder,
+-          invoiceId: params[dispatchInvoiceParam],
+-          onBack: context.canPop() ? context.pop : null,
+-          onDispatch: (id) => context.pushReplacement(dispatchPath(id)),
+-          onCertificate: () => unawaited(context.push(certificate)),
++        return _guard(
++          context,
++          const [InvoicingPermission.createInvoices],
++          DispatchNewScreen(
++            type: params[dispatchTypeParam] == dispatchGuideValue
++                ? DispatchType.dispatchGuide
++                : DispatchType.deliveryOrder,
++            invoiceId: params[dispatchInvoiceParam],
++            onBack: context.canPop() ? context.pop : null,
++            onDispatch: (id) => context.pushReplacement(dispatchPath(id)),
++            onCertificate: () => unawaited(context.push(certificate)),
++          ),
+         );
+       },
+     ),
+@@ -318,33 +364,44 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: catalog,
+-      builder: (context, state) =>
+-          CatalogScreen(onBack: context.canPop() ? context.pop : null),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.viewInvoices],
++        CatalogScreen(onBack: context.canPop() ? context.pop : null),
++      ),
+     ),
+     GoRoute(
+       path: newInvoice,
+-      builder: (context, state) => InvoiceNewScreen(
+-        onBack: () =>
+-            context.canPop() ? context.pop() : context.go(Routes.home),
+-        onDocument: (id) => context.pushReplacement(documentPath(id)),
+-        onCertificate: () => unawaited(context.push(certificate)),
+-        onHome: () => backToHome(context),
+-        onScanClient: () => context.push<String>(qrReaderClientPath),
+-        // «Facturar esta orden/guía» llega con el despacho en `extra`.
+-        fromGuide: switch (state.extra) {
+-          final Dispatch guide => guide,
+-          _ => null,
+-        },
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.createInvoices],
++        InvoiceNewScreen(
++          onBack: () =>
++              context.canPop() ? context.pop() : context.go(Routes.home),
++          onDocument: (id) => context.pushReplacement(documentPath(id)),
++          onCertificate: () => unawaited(context.push(certificate)),
++          onHome: () => backToHome(context),
++          onScanClient: () => context.push<String>(qrReaderClientPath),
++          // «Facturar esta orden/guía» llega con el despacho en `extra`.
++          fromGuide: switch (state.extra) {
++            final Dispatch guide => guide,
++            _ => null,
++          },
++        ),
+       ),
+     ),
+     GoRoute(
+       path: newProforma,
+-      builder: (context, state) => ProformaNewScreen(
+-        onBack: context.canPop() ? context.pop : null,
+-        onDocument: (id) => context.pushReplacement(documentPath(id)),
+-        onCertificate: () => unawaited(context.push(certificate)),
+-        onHome: () => backToHome(context),
+-        onScanClient: () => context.push<String>(qrReaderClientPath),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.createInvoices],
++        ProformaNewScreen(
++          onBack: context.canPop() ? context.pop : null,
++          onDocument: (id) => context.pushReplacement(documentPath(id)),
++          onCertificate: () => unawaited(context.push(certificate)),
++          onHome: () => backToHome(context),
++          onScanClient: () => context.push<String>(qrReaderClientPath),
++        ),
+       ),
+     ),
+     GoRoute(
+@@ -377,14 +434,18 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: quickCharge,
+-      builder: (context, state) => QuickChargeScreen(
+-        rif: state.uri.queryParameters[quickChargeRifParam],
+-        onBack: context.canPop() ? context.pop : null,
+-        // Otro cliente: vuelve al lector, en el lugar de esta pantalla.
+-        onScan: () => context.pushReplacement(qrReader),
+-        onDocument: (id) => unawaited(context.push(documentPath(id))),
+-        onCertificate: () => unawaited(context.push(certificate)),
+-        onHome: () => backToHome(context),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.createInvoices],
++        QuickChargeScreen(
++          rif: state.uri.queryParameters[quickChargeRifParam],
++          onBack: context.canPop() ? context.pop : null,
++          // Otro cliente: vuelve al lector, en el lugar de esta pantalla.
++          onScan: () => context.pushReplacement(qrReader),
++          onDocument: (id) => unawaited(context.push(documentPath(id))),
++          onCertificate: () => unawaited(context.push(certificate)),
++          onHome: () => backToHome(context),
++        ),
+       ),
+     ),
+     GoRoute(
+@@ -394,9 +455,16 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: withholdingBatch,
+-      builder: (context, state) => WithholdingBatchScreen(
+-        onBack: context.canPop() ? context.pop : null,
+-        onWithholding: (id) => unawaited(context.push(withholdingPath(id))),
++      builder: (context, state) => _guard(
++        context,
++        const [
++          InvoicingPermission.viewInvoices,
++          InvoicingPermission.generateWithholdings,
++        ],
++        WithholdingBatchScreen(
++          onBack: context.canPop() ? context.pop : null,
++          onWithholding: (id) => unawaited(context.push(withholdingPath(id))),
++        ),
+       ),
+     ),
+     GoRoute(
+@@ -408,9 +476,13 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: books,
+-      builder: (context, state) => InvoicingBooksScreen(
+-        onBack: context.canPop() ? context.pop : null,
+-        onDocument: (id) => unawaited(context.push(documentPath(id))),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.viewInvoices],
++        InvoicingBooksScreen(
++          onBack: context.canPop() ? context.pop : null,
++          onDocument: (id) => unawaited(context.push(documentPath(id))),
++        ),
+       ),
+     ),
+     GoRoute(
+@@ -418,9 +490,15 @@ abstract final class InvoicingRoutes {
+       // Tambien la abre el enlace de la web para revocar,
+       // `seniat://app/facturas/certificado`: sin nada debajo, Volver va al
+       // Inicio de la app, como los otros enlaces.
+-      builder: (context, state) => InvoicingCertificateScreen(
+-        onBack: context.canPop() ? context.pop : () => context.go(Routes.home),
+-        onRequest: () => unawaited(context.push(Routes.certificateRequest)),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.manageCertificate],
++        InvoicingCertificateScreen(
++          onBack: context.canPop()
++              ? context.pop
++              : () => context.go(Routes.home),
++          onRequest: () => unawaited(context.push(Routes.certificateRequest)),
++        ),
+       ),
+     ),
+     GoRoute(
+@@ -441,8 +519,11 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: document,
+-      builder: (context, state) =>
+-          _documentScreen(context, state.pathParameters['id']!),
++      builder: (context, state) => _guard(
++        context,
++        const [InvoicingPermission.viewInvoices],
++        _documentScreen(context, state.pathParameters['id']!),
++      ),
+     ),
+     // El QR de firma de la web, `seniat://app/factura?proforma=<id>`: abre
+     // la proforma en su pantalla de documento, lista para firmar. Un id que
+@@ -451,10 +532,17 @@ abstract final class InvoicingRoutes {
+       path: Routes.signProforma,
+       builder: (context, state) {
+         final raw = state.uri.queryParameters[Routes.signProformaParam];
+-        return _documentScreen(
++        return _guard(
+           context,
+-          proformaIdFrom(raw) ?? raw ?? '',
+-          fromQr: true,
++          const [
++            InvoicingPermission.viewInvoices,
++            InvoicingPermission.createInvoices,
++          ],
++          _documentScreen(
++            context,
++            proformaIdFrom(raw) ?? raw ?? '',
++            fromQr: true,
++          ),
+         );
+       },
+     ),
+@@ -465,16 +553,20 @@ abstract final class InvoicingRoutes {
+       path: Routes.signNote,
+       builder: (context, state) {
+         final payload = state.uri.queryParameters[Routes.signNoteParam];
+-        return NoteQrScreen(
+-          key: ValueKey(payload),
+-          payload: payload,
+-          onBack: context.canPop()
+-              ? context.pop
+-              : () => context.go(Routes.home),
+-          onDocument: (id) => context.pushReplacement(documentPath(id)),
+-          onCertificate: () => unawaited(context.push(certificate)),
+-          onNoteInApp: (id, kind) =>
+-              context.pushReplacement(notePath(id, kind)),
++        return _guard(
++          context,
++          const [InvoicingPermission.issueNotes],
++          NoteQrScreen(
++            key: ValueKey(payload),
++            payload: payload,
++            onBack: context.canPop()
++                ? context.pop
++                : () => context.go(Routes.home),
++            onDocument: (id) => context.pushReplacement(documentPath(id)),
++            onCertificate: () => unawaited(context.push(certificate)),
++            onNoteInApp: (id, kind) =>
++                context.pushReplacement(notePath(id, kind)),
++          ),
+         );
+       },
+     ),
+@@ -501,12 +593,19 @@ abstract final class InvoicingRoutes {
+     ),
+     GoRoute(
+       path: note,
+-      builder: (context, state) => NoteScreen(
+-        documentId: state.pathParameters['id']!,
+-        kind: NoteKind.fromQuery(state.uri.queryParameters[noteKindParam]),
+-        onBack: context.canPop() ? context.pop : null,
+-        onDocument: (id) => context.pushReplacement(documentPath(id)),
+-        onCertificate: () => unawaited(context.push(certificate)),
++      builder: (context, state) => _guard(
++        context,
++        const [
++          InvoicingPermission.viewInvoices,
++          InvoicingPermission.issueNotes,
++        ],
++        NoteScreen(
++          documentId: state.pathParameters['id']!,
++          kind: NoteKind.fromQuery(state.uri.queryParameters[noteKindParam]),
++          onBack: context.canPop() ? context.pop : null,
++          onDocument: (id) => context.pushReplacement(documentPath(id)),
++          onCertificate: () => unawaited(context.push(certificate)),
++        ),
+       ),
+     ),
+     GoRoute(
+diff --git a/lib/features/invoicing/data/dtos/invoicing_access_dto.dart b/lib/features/invoicing/data/dtos/invoicing_access_dto.dart
+new file mode 100644
+index 0000000..e0b55c5
+--- /dev/null
++++ b/lib/features/invoicing/data/dtos/invoicing_access_dto.dart
+@@ -0,0 +1,29 @@
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++
++/// JSON de `GET /api/v1/accesos/mi-acceso` y su mapeo a la entity. Los
++/// nombres son los del servidor. Tolera campos ausentes o de otro tipo: un
++/// permiso que no es un codigo conocido se descarta.
++abstract final class InvoicingAccessDto {
++  static String? _text(Object? value) =>
++      value is String && value.isNotEmpty ? value : null;
++
++  /// El acceso de la respuesta.
++  static InvoicingAccess access(Map<String, dynamic> json) {
++    final raw = json['permisos'];
++    final representative = json['representante'];
++    return InvoicingAccess(
++      taxId: _text(json['rif']) ?? '',
++      companyName: _text(json['razonSocial']),
++      status: InvoicingAccessStatus.fromCode(json['estado']),
++      roleCode: _text(json['rol']),
++      legalRepresentative: json['representanteLegal'] == true,
++      representativeName: representative is Map
++          ? _text(representative['nombre'])
++          : null,
++      permissions: {
++        if (raw is List)
++          for (final code in raw) ?InvoicingPermission.fromCode(code),
++      },
++    );
++  }
++}
+diff --git a/lib/features/invoicing/data/invoicing_access_repository_impl.dart b/lib/features/invoicing/data/invoicing_access_repository_impl.dart
+new file mode 100644
+index 0000000..33e598f
+--- /dev/null
++++ b/lib/features/invoicing/data/invoicing_access_repository_impl.dart
+@@ -0,0 +1,54 @@
++import 'package:dio/dio.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/retry_interceptor.dart';
++import 'package:seniat/features/invoicing/data/dtos/invoicing_access_dto.dart';
++import 'package:seniat/features/invoicing/data/facturador_failure.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_repository.dart';
++
++/// [InvoicingAccessRepository] contra el core (`/api/v1/accesos/mi-acceso`),
++/// con el JWT de la sesion.
++class InvoicingAccessRepositoryImpl implements InvoicingAccessRepository {
++  /// Crea el repositorio sobre el cliente del facturador.
++  InvoicingAccessRepositoryImpl(this._dio);
++
++  final Dio _dio;
++
++  /// La ruta de «mi acceso».
++  static const path = '/api/v1/accesos/mi-acceso';
++
++  @override
++  Future<Result<InvoicingAccess?>> myAccess() async {
++    try {
++      final response = await _dio.get<Map<String, dynamic>>(path);
++      final data = response.data;
++      return Success(data == null ? null : InvoicingAccessDto.access(data));
++    } on DioException catch (e) {
++      // El core no publica el acceso: sin restricciones en la app.
++      final status = e.response?.statusCode;
++      if (status == 404 || status == 501) return const Success(null);
++      return Error(facturadorFailure(e));
++    }
++  }
++
++  @override
++  Future<Result<InvoicingAccess>> requestAgain() async {
++    try {
++      final response = await _dio.post<Map<String, dynamic>>(
++        '$path/solicitud',
++        // Un POST repetido pediria acceso dos veces.
++        options: Options(extra: {RetryInterceptor.noRetryFlag: true}),
++      );
++      final data = response.data;
++      if (data == null) {
++        return const Error(
++          UnknownFailure(message: 'No pudimos enviar tu solicitud.'),
++        );
++      }
++      return Success(InvoicingAccessDto.access(data));
++    } on DioException catch (e) {
++      return Error(facturadorFailure(e));
++    }
++  }
++}
+diff --git a/lib/features/invoicing/domain/entities/invoicing_access.dart b/lib/features/invoicing/domain/entities/invoicing_access.dart
+new file mode 100644
+index 0000000..1a43994
+--- /dev/null
++++ b/lib/features/invoicing/domain/entities/invoicing_access.dart
+@@ -0,0 +1,133 @@
++import 'package:flutter/foundation.dart';
++
++/// Lo que una persona puede hacer con la facturacion de una empresa: los
++/// seis permisos de «Personas y accesos» (los mismos de la web).
++enum InvoicingPermission {
++  /// Consultar las facturas emitidas y recibidas, el catalogo y los libros.
++  viewInvoices('VER_FACTURAS', 'Ver facturas'),
++
++  /// Emitir facturas y proformas a nombre de la empresa.
++  createInvoices('CREAR_FACTURAS', 'Crear y firmar facturas'),
++
++  /// Corregir facturas ya emitidas con notas de credito y de debito.
++  issueNotes('EMITIR_NOTAS', 'Emitir notas de crédito y débito'),
++
++  /// Retener el IVA a los proveedores.
++  generateWithholdings(
++    'GENERAR_RETENCIONES',
++    'Generar comprobantes de retención',
++  ),
++
++  /// Solicitar o revocar el certificado de facturacion.
++  manageCertificate('ADMINISTRAR_CERTIFICADO', 'Administrar el certificado'),
++
++  /// Aprobar y cambiar los permisos de otras personas.
++  managePeople('GESTIONAR_PERSONAS', 'Gestionar personas y accesos');
++
++  const InvoicingPermission(this.code, this.label);
++
++  /// Codigo del core.
++  final String code;
++
++  /// Como se rotula.
++  final String label;
++
++  /// El permiso de [code], o `null` si la app no lo conoce (se descarta).
++  static InvoicingPermission? fromCode(Object? code) {
++    for (final permission in values) {
++      if (permission.code == code) return permission;
++    }
++    return null;
++  }
++}
++
++/// En que esta el acceso de la persona a la facturacion de la empresa.
++enum InvoicingAccessStatus {
++  /// Ya puede operar con los permisos de su rol.
++  active,
++
++  /// Pidio acceso y el representante legal todavia no lo aprueba.
++  pending,
++
++  /// El representante legal rechazo la solicitud.
++  rejected;
++
++  /// El estado de [code] (`ACTIVO`, `PENDIENTE`, `RECHAZADO`). Un codigo que
++  /// la app no conoce se trata como pendiente: ante la duda, sin permisos.
++  static InvoicingAccessStatus fromCode(Object? code) => switch (code) {
++    'ACTIVO' => active,
++    'RECHAZADO' => rejected,
++    _ => pending,
++  };
++}
++
++/// El acceso de la persona a la facturacion de la empresa con la que entro:
++/// `GET /api/v1/accesos/mi-acceso`.
++///
++/// **La app no es el control de seguridad**: esto decide que botones y
++/// pantallas se muestran; el core vuelve a validar cada accion y responde
++/// 403 (`PERMISO_DENEGADO`, `ACCESO_EN_ESPERA`) a quien no puede.
++@immutable
++class InvoicingAccess {
++  /// Crea el acceso.
++  const InvoicingAccess({
++    required this.taxId,
++    required this.status,
++    required this.permissions,
++    this.companyName,
++    this.roleCode,
++    this.legalRepresentative = false,
++    this.representativeName,
++  });
++
++  /// RIF de la empresa (o de la persona que factura por si misma).
++  final String taxId;
++
++  /// Razon social de la empresa, si el core la trae.
++  final String? companyName;
++
++  /// En que esta el acceso.
++  final InvoicingAccessStatus status;
++
++  /// Codigo del rol: `TITULAR`, `REPRESENTANTE_LEGAL`, `SOLO_VISUALIZACION`,
++  /// `FACTURADOR`, `ADMINISTRADOR` o `PERSONALIZADO`. Es solo una etiqueta.
++  final String? roleCode;
++
++  /// Si es el representante legal de la empresa.
++  final bool legalRepresentative;
++
++  /// A quien hay que pedirle el acceso, cuando esta en espera.
++  final String? representativeName;
++
++  /// Lo que puede hacer.
++  final Set<InvoicingPermission> permissions;
++
++  /// `true` si el acceso todavia no esta activo: solo se ve el inicio.
++  bool get isLimited => status != InvoicingAccessStatus.active;
++
++  /// `true` si puede [permission]: acceso activo y permiso concedido.
++  bool can(InvoicingPermission permission) =>
++      !isLimited && permissions.contains(permission);
++
++  @override
++  bool operator ==(Object other) =>
++      other is InvoicingAccess &&
++      other.taxId == taxId &&
++      other.companyName == companyName &&
++      other.status == status &&
++      other.roleCode == roleCode &&
++      other.legalRepresentative == legalRepresentative &&
++      other.representativeName == representativeName &&
++      setEquals(other.permissions, permissions);
++
++  @override
++  int get hashCode => Object.hash(
++    taxId,
++    companyName,
++    status,
++    roleCode,
++    legalRepresentative,
++    representativeName,
++    Object.hashAllUnordered(permissions),
++  );
++}
+diff --git a/lib/features/invoicing/domain/invoicing_access_logic.dart b/lib/features/invoicing/domain/invoicing_access_logic.dart
+new file mode 100644
+index 0000000..a9c5599
+--- /dev/null
++++ b/lib/features/invoicing/domain/invoicing_access_logic.dart
+@@ -0,0 +1,33 @@
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++
++/// El aviso de la web cuando el rol no incluye [permission].
++String missingPermissionMessage(InvoicingPermission permission) =>
++    'Tu rol no incluye «${permission.label}». Pídeselo a quien gestiona las '
++    'personas y accesos de la empresa.';
++
++/// El primer permiso de [needs] que [access] no tiene, o `null` si puede con
++/// todos. Sin acceso (`null`: el core no lo publica o todavia no se leyo) no
++/// se restringe nada, como la web: el core valida de todos modos.
++InvoicingPermission? firstMissingPermission(
++  InvoicingAccess? access,
++  List<InvoicingPermission> needs,
++) {
++  if (access == null) return null;
++  for (final permission in needs) {
++    if (!access.can(permission)) return permission;
++  }
++  return null;
++}
++
++/// Como se rotula el rol [code] del core. Un codigo desconocido se muestra
++/// tal cual; sin codigo, `null`.
++String? invoicingRoleLabel(String? code) => switch (code) {
++  null || '' => null,
++  'TITULAR' => 'Titular',
++  'REPRESENTANTE_LEGAL' => 'Representante legal',
++  'SOLO_VISUALIZACION' => 'Solo visualización',
++  'FACTURADOR' => 'Facturador',
++  'ADMINISTRADOR' => 'Administrador',
++  'PERSONALIZADO' => 'Personalizado',
++  _ => code,
++};
+diff --git a/lib/features/invoicing/domain/invoicing_access_repository.dart b/lib/features/invoicing/domain/invoicing_access_repository.dart
+new file mode 100644
+index 0000000..71bd94b
+--- /dev/null
++++ b/lib/features/invoicing/domain/invoicing_access_repository.dart
+@@ -0,0 +1,18 @@
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++
++/// El acceso de la persona a la facturacion de la empresa con la que entro
++/// (`/api/v1/accesos/mi-acceso`). El RIF y la persona salen del token.
++///
++/// Nunca lanza: todo fallo vuelve como `Error(Failure)`.
++abstract interface class InvoicingAccessRepository {
++  /// Quien entra, en que estado esta su acceso, su rol y sus permisos, o
++  /// `null` si el core no publica el acceso (404): sin restricciones, el core
++  /// valida cada accion.
++  Future<Result<InvoicingAccess?>> myAccess();
++
++  /// Vuelve a pedir acceso despues de que el representante legal lo rechazo
++  /// (`POST /api/v1/accesos/mi-acceso/solicitud`). Devuelve el acceso como
++  /// queda.
++  Future<Result<InvoicingAccess>> requestAgain();
++}
+diff --git a/lib/features/invoicing/presentation/invoicing_access_notifier.dart b/lib/features/invoicing/presentation/invoicing_access_notifier.dart
+new file mode 100644
+index 0000000..f4a4390
+--- /dev/null
++++ b/lib/features/invoicing/presentation/invoicing_access_notifier.dart
+@@ -0,0 +1,74 @@
++import 'package:riverpod_annotation/riverpod_annotation.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/profile/session_taxpayer.dart';
++import 'package:seniat/features/invoicing/data/invoicing_access_repository_impl.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_logic.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_repository.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
++
++part 'invoicing_access_notifier.g.dart';
++
++/// Desactiva el reintento automatico de Riverpod.
++Duration? _noAutoRetry(int retryCount, Object error) => null;
++
++/// Repositorio del acceso a la facturacion.
++@Riverpod(keepAlive: true)
++InvoicingAccessRepository invoicingAccessRepository(Ref ref) =>
++    InvoicingAccessRepositoryImpl(ref.watch(invoicingDioProvider));
++
++/// El acceso de la persona a la facturacion de la empresa con la que entro,
++/// o `null` si el core no lo publica.
++///
++/// - Se pide una vez por cuenta (`keepAlive`) y se vuelve a pedir si cambia
++///   la cuenta o la sesion (un cambio de empresa no pasa por «sin sesion»).
++/// - Sin reintento automatico: un fallo deja la app sin restricciones (ver
++///   [invoicingCan]) y el core valida cada accion de todos modos.
++@Riverpod(keepAlive: true, retry: _noAutoRetry)
++class InvoicingAccessNotifier extends _$InvoicingAccessNotifier {
++  @override
++  Future<InvoicingAccess?> build() async {
++    ref
++      ..watch(invoicingAccountProvider)
++      ..watch(sessionUsernameProvider);
++    final result = await ref
++        .watch(invoicingAccessRepositoryProvider)
++        .myAccess();
++    return switch (result) {
++      Success(:final value) => value,
++      Error(:final failure) => throw FailureException(failure),
++    };
++  }
++
++  /// Vuelve a leer el acceso (el representante pudo aprobarlo).
++  void reload() => ref.invalidateSelf();
++
++  /// Vuelve a pedir acceso tras un rechazo. Devuelve el fallo si no se pudo.
++  Future<Failure?> requestAgain() async {
++    final result = await ref
++        .read(invoicingAccessRepositoryProvider)
++        .requestAgain();
++    switch (result) {
++      case Success(:final value):
++        state = AsyncData(value);
++        return null;
++      case Error(:final failure):
++        return failure;
++    }
++  }
++}
++
++/// `true` si la persona puede [permission] en la facturacion de la empresa.
++///
++/// Es comodidad de UX, no seguridad: el core responde 403 a quien no puede.
++/// Por eso, sin dato (cargando, con error o con un core que no publica el
++/// acceso) **no se restringe**: igual que la web, un boton que el core
++/// rechazaria se explica con su mensaje; esconder de mas deja a una persona
++/// sin poder trabajar por un fallo de red.
++@riverpod
++bool invoicingCan(Ref ref, InvoicingPermission permission) {
++  final access = ref.watch(invoicingAccessProvider).asData?.value;
++  return firstMissingPermission(access, [permission]) == null;
++}
+diff --git a/lib/features/invoicing/presentation/invoicing_access_notifier.g.dart b/lib/features/invoicing/presentation/invoicing_access_notifier.g.dart
+new file mode 100644
+index 0000000..c7a4823
+--- /dev/null
++++ b/lib/features/invoicing/presentation/invoicing_access_notifier.g.dart
+@@ -0,0 +1,254 @@
++// GENERATED CODE - DO NOT MODIFY BY HAND
++
++part of 'invoicing_access_notifier.dart';
++
++// **************************************************************************
++// RiverpodGenerator
++// **************************************************************************
++
++// GENERATED CODE - DO NOT MODIFY BY HAND
++// ignore_for_file: type=lint, type=warning
++/// Repositorio del acceso a la facturacion.
++
++@ProviderFor(invoicingAccessRepository)
++final invoicingAccessRepositoryProvider = InvoicingAccessRepositoryProvider._();
++
++/// Repositorio del acceso a la facturacion.
++
++final class InvoicingAccessRepositoryProvider
++    extends
++        $FunctionalProvider<
++          InvoicingAccessRepository,
++          InvoicingAccessRepository,
++          InvoicingAccessRepository
++        >
++    with $Provider<InvoicingAccessRepository> {
++  /// Repositorio del acceso a la facturacion.
++  InvoicingAccessRepositoryProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: null,
++        name: r'invoicingAccessRepositoryProvider',
++        isAutoDispose: false,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$invoicingAccessRepositoryHash();
++
++  @$internal
++  @override
++  $ProviderElement<InvoicingAccessRepository> $createElement(
++    $ProviderPointer pointer,
++  ) => $ProviderElement(pointer);
++
++  @override
++  InvoicingAccessRepository create(Ref ref) {
++    return invoicingAccessRepository(ref);
++  }
++
++  /// {@macro riverpod.override_with_value}
++  Override overrideWithValue(InvoicingAccessRepository value) {
++    return $ProviderOverride(
++      origin: this,
++      providerOverride: $SyncValueProvider<InvoicingAccessRepository>(value),
++    );
++  }
++}
++
++String _$invoicingAccessRepositoryHash() =>
++    r'b26d1783459033f5286215b0c286dd03aa9d0535';
++
++/// El acceso de la persona a la facturacion de la empresa con la que entro,
++/// o `null` si el core no lo publica.
++///
++/// - Se pide una vez por cuenta (`keepAlive`) y se vuelve a pedir si cambia
++///   la cuenta o la sesion (un cambio de empresa no pasa por «sin sesion»).
++/// - Sin reintento automatico: un fallo deja la app sin restricciones (ver
++///   [invoicingCan]) y el core valida cada accion de todos modos.
++
++@ProviderFor(InvoicingAccessNotifier)
++final invoicingAccessProvider = InvoicingAccessNotifierProvider._();
++
++/// El acceso de la persona a la facturacion de la empresa con la que entro,
++/// o `null` si el core no lo publica.
++///
++/// - Se pide una vez por cuenta (`keepAlive`) y se vuelve a pedir si cambia
++///   la cuenta o la sesion (un cambio de empresa no pasa por «sin sesion»).
++/// - Sin reintento automatico: un fallo deja la app sin restricciones (ver
++///   [invoicingCan]) y el core valida cada accion de todos modos.
++final class InvoicingAccessNotifierProvider
++    extends $AsyncNotifierProvider<InvoicingAccessNotifier, InvoicingAccess?> {
++  /// El acceso de la persona a la facturacion de la empresa con la que entro,
++  /// o `null` si el core no lo publica.
++  ///
++  /// - Se pide una vez por cuenta (`keepAlive`) y se vuelve a pedir si cambia
++  ///   la cuenta o la sesion (un cambio de empresa no pasa por «sin sesion»).
++  /// - Sin reintento automatico: un fallo deja la app sin restricciones (ver
++  ///   [invoicingCan]) y el core valida cada accion de todos modos.
++  InvoicingAccessNotifierProvider._()
++    : super(
++        from: null,
++        argument: null,
++        retry: _noAutoRetry,
++        name: r'invoicingAccessProvider',
++        isAutoDispose: false,
++        dependencies: null,
++        $allTransitiveDependencies: null,
++      );
++
++  @override
++  String debugGetCreateSourceHash() => _$invoicingAccessNotifierHash();
++
++  @$internal
++  @override
++  InvoicingAccessNotifier create() => InvoicingAccessNotifier();
++}
++
++String _$invoicingAccessNotifierHash() =>
++    r'2e9ee35faeaa94a0d18f7cfc5918c015453d4086';
++
++/// El acceso de la persona a la facturacion de la empresa con la que entro,
++/// o `null` si el core no lo publica.
++///
++/// - Se pide una vez por cuenta (`keepAlive`) y se vuelve a pedir si cambia
++///   la cuenta o la sesion (un cambio de empresa no pasa por «sin sesion»).
++/// - Sin reintento automatico: un fallo deja la app sin restricciones (ver
++///   [invoicingCan]) y el core valida cada accion de todos modos.
++
++abstract class _$InvoicingAccessNotifier
++    extends $AsyncNotifier<InvoicingAccess?> {
++  FutureOr<InvoicingAccess?> build();
++  @$mustCallSuper
++  @override
++  void runBuild() {
++    final ref =
++        this.ref as $Ref<AsyncValue<InvoicingAccess?>, InvoicingAccess?>;
++    final element =
++        ref.element
++            as $ClassProviderElement<
++              AnyNotifier<AsyncValue<InvoicingAccess?>, InvoicingAccess?>,
++              AsyncValue<InvoicingAccess?>,
++              Object?,
++              Object?
++            >;
++    element.handleCreate(ref, build);
++  }
++}
++
++/// `true` si la persona puede [permission] en la facturacion de la empresa.
++///
++/// Es comodidad de UX, no seguridad: el core responde 403 a quien no puede.
++/// Por eso, sin dato (cargando, con error o con un core que no publica el
++/// acceso) **no se restringe**: igual que la web, un boton que el core
++/// rechazaria se explica con su mensaje; esconder de mas deja a una persona
++/// sin poder trabajar por un fallo de red.
++
++@ProviderFor(invoicingCan)
++final invoicingCanProvider = InvoicingCanFamily._();
++
++/// `true` si la persona puede [permission] en la facturacion de la empresa.
++///
++/// Es comodidad de UX, no seguridad: el core responde 403 a quien no puede.
++/// Por eso, sin dato (cargando, con error o con un core que no publica el
++/// acceso) **no se restringe**: igual que la web, un boton que el core
++/// rechazaria se explica con su mensaje; esconder de mas deja a una persona
++/// sin poder trabajar por un fallo de red.
++
++final class InvoicingCanProvider extends $FunctionalProvider<bool, bool, bool>
++    with $Provider<bool> {
++  /// `true` si la persona puede [permission] en la facturacion de la empresa.
++  ///
++  /// Es comodidad de UX, no seguridad: el core responde 403 a quien no puede.
++  /// Por eso, sin dato (cargando, con error o con un core que no publica el
++  /// acceso) **no se restringe**: igual que la web, un boton que el core
++  /// rechazaria se explica con su mensaje; esconder de mas deja a una persona
++  /// sin poder trabajar por un fallo de red.
++  InvoicingCanProvider._({
++    required InvoicingCanFamily super.from,
++    required InvoicingPermission super.argument,
++  }) : super(
++         retry: null,
++         name: r'invoicingCanProvider',
++         isAutoDispose: true,
++         dependencies: null,
++         $allTransitiveDependencies: null,
++       );
++
++  @override
++  String debugGetCreateSourceHash() => _$invoicingCanHash();
++
++  @override
++  String toString() {
++    return r'invoicingCanProvider'
++        ''
++        '($argument)';
++  }
++
++  @$internal
++  @override
++  $ProviderElement<bool> $createElement($ProviderPointer pointer) =>
++      $ProviderElement(pointer);
++
++  @override
++  bool create(Ref ref) {
++    final argument = this.argument as InvoicingPermission;
++    return invoicingCan(ref, argument);
++  }
++
++  /// {@macro riverpod.override_with_value}
++  Override overrideWithValue(bool value) {
++    return $ProviderOverride(
++      origin: this,
++      providerOverride: $SyncValueProvider<bool>(value),
++    );
++  }
++
++  @override
++  bool operator ==(Object other) {
++    return other is InvoicingCanProvider && other.argument == argument;
++  }
++
++  @override
++  int get hashCode {
++    return argument.hashCode;
++  }
++}
++
++String _$invoicingCanHash() => r'1365bfeeb63e3405962feb8285eb2f470313452f';
++
++/// `true` si la persona puede [permission] en la facturacion de la empresa.
++///
++/// Es comodidad de UX, no seguridad: el core responde 403 a quien no puede.
++/// Por eso, sin dato (cargando, con error o con un core que no publica el
++/// acceso) **no se restringe**: igual que la web, un boton que el core
++/// rechazaria se explica con su mensaje; esconder de mas deja a una persona
++/// sin poder trabajar por un fallo de red.
++
++final class InvoicingCanFamily extends $Family
++    with $FunctionalFamilyOverride<bool, InvoicingPermission> {
++  InvoicingCanFamily._()
++    : super(
++        retry: null,
++        name: r'invoicingCanProvider',
++        dependencies: null,
++        $allTransitiveDependencies: null,
++        isAutoDispose: true,
++      );
++
++  /// `true` si la persona puede [permission] en la facturacion de la empresa.
++  ///
++  /// Es comodidad de UX, no seguridad: el core responde 403 a quien no puede.
++  /// Por eso, sin dato (cargando, con error o con un core que no publica el
++  /// acceso) **no se restringe**: igual que la web, un boton que el core
++  /// rechazaria se explica con su mensaje; esconder de mas deja a una persona
++  /// sin poder trabajar por un fallo de red.
++
++  InvoicingCanProvider call(InvoicingPermission permission) =>
++      InvoicingCanProvider._(argument: permission, from: this);
++
++  @override
++  String toString() => r'invoicingCanProvider';
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoice_document_screen.dart b/lib/features/invoicing/presentation/screens/invoice_document_screen.dart
+index 5e7390c..d97d469 100644
+--- a/lib/features/invoicing/presentation/screens/invoice_document_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoice_document_screen.dart
+@@ -82,6 +82,7 @@ class InvoiceDocumentScreen extends ConsumerStatefulWidget {
+     this.now = DateTime.now,
+     this.pdfBuilder,
+     this.onNewDispatch,
++    this.mayWithhold = true,
+     this.onDispatch,
+   });
+ 
+@@ -129,6 +130,11 @@ class InvoiceDocumentScreen extends ConsumerStatefulWidget {
+   /// emitida (flujo unico: las dos nacen de la factura), con el tipo.
+   final ValueChanged<DispatchType>? onNewDispatch;
+ 
++  /// Si el rol de la persona incluye generar comprobantes de retencion
++  /// (`GENERAR_RETENCIONES`). Sin el, no se ofrece generarlo; ver el ya
++  /// emitido sigue disponible.
++  final bool mayWithhold;
++
+   /// Abre una orden o guia, con su id. Sin callback no se dibuja la
+   /// seccion «Despacho de la mercancía».
+   final ValueChanged<String>? onDispatch;
+@@ -425,6 +431,7 @@ class _InvoiceDocumentScreenState extends ConsumerState<InvoiceDocumentScreen> {
+         d.type == FiscalDocumentType.invoice &&
+         d.status == FiscalDocumentStatus.issued;
+     final canWithhold =
++        widget.mayWithhold &&
+         detail.received &&
+         !proforma &&
+         !annulled &&
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_screen.dart
+index 6125ffc..767a7a0 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_screen.dart
+@@ -18,14 +18,18 @@ import 'package:seniat/core/widgets/header_round_button.dart';
+ import 'package:seniat/core/widgets/info_banner.dart';
+ import 'package:seniat/core/widgets/quick_access_grid.dart';
+ import 'package:seniat/core/widgets/segmented_choice.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoicing_home.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoicing_module.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_logic.dart';
+ import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_access_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_certificate_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/document_row.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/document_search_field.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/invoicing_access_views.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/issued_indicators_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/month_summary_card.dart';
+@@ -132,6 +136,11 @@ class InvoicingScreen extends ConsumerWidget {
+         ? data!.holderName
+         : (identityName ?? profileLabel);
+ 
++    final access = ref.watch(invoicingAccessProvider).asData?.value;
++    final limited = access != null && access.isLimited;
++    final mayCreate = ref.watch(
++      invoicingCanProvider(InvoicingPermission.createInvoices),
++    );
+     return Scaffold(
+       backgroundColor: AppColors.surface,
+       body: Column(
+@@ -140,8 +149,9 @@ class InvoicingScreen extends ConsumerWidget {
+             eyebrow: 'Facturación',
+             title: holder,
+             onBack: onBack,
+-            // El «+» lleva a la factura nueva; solo si el modulo deja emitir.
+-            trailing: data?.module.canIssue ?? false
++            // El «+» lleva a la factura nueva; solo si el modulo deja emitir
++            // y el rol de la persona incluye crear facturas.
++            trailing: (data?.module.canIssue ?? false) && mayCreate && !limited
+                 ? HeaderRoundButton(
+                     icon: LucideIcons.plus,
+                     label: 'Nueva factura',
+@@ -153,6 +163,15 @@ class InvoicingScreen extends ConsumerWidget {
+             child: SafeArea(
+               top: false,
+               child: switch (home) {
++                // Acceso en espera o rechazado: solo se explica (modo
++                // limitado de la web), sin tocar nada de la facturacion.
++                _ when access != null && limited => InvoicingLimitedAccessView(
++                  access: access,
++                  onRequestAgain: ref
++                      .read(invoicingAccessProvider.notifier)
++                      .requestAgain,
++                  onReload: ref.read(invoicingAccessProvider.notifier).reload,
++                ),
+                 AsyncData(:final value) => _content(context, ref, value),
+                 AsyncError(:final error) => _ErrorView(
+                   failure: failureOf(error),
+@@ -168,7 +187,24 @@ class InvoicingScreen extends ConsumerWidget {
+ 
+   Widget _content(BuildContext context, WidgetRef ref, InvoicingHome home) {
+     final module = home.module;
+-    final canIssue = module.canIssue;
++    // Lo que el rol de la persona incluye (UX; el core valida de todos
++    // modos). Sin dato del acceso, nada se restringe.
++    final mayView = ref.watch(
++      invoicingCanProvider(InvoicingPermission.viewInvoices),
++    );
++    final mayCreate = ref.watch(
++      invoicingCanProvider(InvoicingPermission.createInvoices),
++    );
++    final mayWithhold = ref.watch(
++      invoicingCanProvider(InvoicingPermission.generateWithholdings),
++    );
++    final mayCertificate = ref.watch(
++      invoicingCanProvider(InvoicingPermission.manageCertificate),
++    );
++    final roleLabel = invoicingRoleLabel(
++      ref.watch(invoicingAccessProvider).asData?.value?.roleCode,
++    );
++    final canIssue = module.canIssue && mayCreate;
+     final checksLocalKey =
+         module.certificateStatus == CertificateStatus.active &&
+         module.deviceCertificateStatus == CertificateStatus.active;
+@@ -189,22 +225,31 @@ class InvoicingScreen extends ConsumerWidget {
+       children: [
+         const Text('Tus facturas', style: AppTypography.taskTitle),
+         const SizedBox(height: AppSpacing.xxs),
+-        Text('RIF ${home.taxId}', style: AppTypography.tabSubtitle),
++        Text(
++          roleLabel == null
++              ? 'RIF ${home.taxId}'
++              : 'RIF ${home.taxId} · $roleLabel',
++          key: const Key('invoicing_role_line'),
++          style: AppTypography.tabSubtitle,
++        ),
+         const SizedBox(height: AppSpacing.lg),
+-        if (module.certificateStatus != CertificateStatus.active) ...[
++        if (module.certificateStatus != CertificateStatus.active &&
++            mayCertificate) ...[
+           _CertificateBanner(
+             inProcess: module.certificateStatus == CertificateStatus.inProcess,
+             onPressed: onCertificate,
+           ),
+           const SizedBox(height: AppSpacing.lg),
+-        ] else if (missingDeviceKey) ...[
++        ] else if (missingDeviceKey && mayCertificate) ...[
+           _MissingDeviceKeyBanner(onPressed: onCertificate),
+           const SizedBox(height: AppSpacing.lg),
+         ],
+-        MonthSummaryCard(summary: summarizeMonth(home.issued, now())),
+-        const SizedBox(height: AppSpacing.lg),
++        if (mayView) ...[
++          MonthSummaryCard(summary: summarizeMonth(home.issued, now())),
++          const SizedBox(height: AppSpacing.lg),
++        ],
+         if (pendingWithholdingCount(home.withholding) case final pending
+-            when pending > 0) ...[
++            when pending > 0 && mayWithhold) ...[
+           InfoBanner.warning(
+             key: const Key('invoicing_withholdings_banner'),
+             title: pending == 1
+@@ -257,17 +302,20 @@ class InvoicingScreen extends ConsumerWidget {
+             QuickAccessItem(
+               icon: LucideIcons.shieldCheck,
+               title: 'Certificado',
+-              hint: missingDeviceKey
++              hint: !mayCertificate
++                  ? 'Sin permiso'
++                  : missingDeviceKey
+                   ? 'Sin llave aquí'
+                   : certificateStatusLabel(certificateValidationOf(module)),
+-              onTap: onCertificate,
++              onTap: mayCertificate ? onCertificate : null,
+             ),
+             // No depende del modulo: el catalogo se arma aunque no se pueda
+             // emitir.
+             QuickAccessItem(
+               icon: LucideIcons.store,
+               title: 'Mi catálogo',
+-              onTap: onCatalog,
++              hint: mayView ? null : 'Sin permiso',
++              onTap: mayView ? onCatalog : null,
+             ),
+             // Mi codigo no depende del modulo ni del backend.
+             QuickAccessItem(
+@@ -280,17 +328,21 @@ class InvoicingScreen extends ConsumerWidget {
+             QuickAccessItem(
+               icon: LucideIcons.fileText,
+               title: 'Proforma',
++              hint: mayCreate ? null : 'Sin permiso',
+               onTap: canIssue ? onNewProforma : null,
+             ),
+             QuickAccessItem(
+               icon: LucideIcons.scanLine,
+               title: 'Con QR',
++              hint: mayCreate ? null : 'Sin permiso',
+               onTap: canIssue ? onQrInvoice : null,
+             ),
+             QuickAccessItem(
+               icon: LucideIcons.bookOpen,
+               title: 'Libros',
+-              onTap: module.actions.contains(InvoicingAction.viewIssued)
++              hint: mayView ? null : 'Sin permiso',
++              onTap:
++                  mayView && module.actions.contains(InvoicingAction.viewIssued)
+                   ? onBooks
+                   : null,
+             ),
+@@ -305,18 +357,27 @@ class InvoicingScreen extends ConsumerWidget {
+             QuickAccessItem(
+               icon: LucideIcons.navigation,
+               title: 'Despachos',
++              hint: mayCreate ? null : 'Sin permiso',
+               onTap: canIssue ? onDispatches : null,
+             ),
+           ],
+         ),
+         const SizedBox(height: AppSpacing.xl),
+-        InvoicingDocumentsSection(
+-          home: home,
+-          initialTab: initialTab,
+-          onDocument: onDocument,
+-          onNewInvoice: onNewInvoice,
+-          onNewProforma: onNewProforma,
+-        ),
++        if (mayView)
++          InvoicingDocumentsSection(
++            home: home,
++            initialTab: initialTab,
++            onDocument: onDocument,
++            onNewInvoice: canIssue ? onNewInvoice : null,
++            onNewProforma: canIssue ? onNewProforma : null,
++          )
++        else
++          InfoBanner.info(
++            key: const Key('invoicing_documents_hidden'),
++            message: missingPermissionMessage(
++              InvoicingPermission.viewInvoices,
++            ),
++          ),
+       ],
+     );
+   }
+diff --git a/lib/features/invoicing/presentation/widgets/invoicing_access_views.dart b/lib/features/invoicing/presentation/widgets/invoicing_access_views.dart
+new file mode 100644
+index 0000000..7481216
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/invoicing_access_views.dart
+@@ -0,0 +1,157 @@
++import 'package:flutter/material.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/detail_header.dart';
++import 'package:seniat/core/widgets/empty_state_view.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_logic.dart';
++
++/// Pantalla completa para quien abre una pantalla de facturacion que su rol
++/// no incluye (un enlace, una notificacion): la explica y vuelve.
++class InvoicingPermissionDeniedView extends StatelessWidget {
++  /// Crea la pantalla.
++  const InvoicingPermissionDeniedView({
++    required this.permission,
++    this.onBack,
++    super.key,
++  });
++
++  /// El permiso que falta.
++  final InvoicingPermission permission;
++
++  /// Volver. Sin callback no hay flecha.
++  final VoidCallback? onBack;
++
++  @override
++  Widget build(BuildContext context) => Scaffold(
++    backgroundColor: AppColors.surface,
++    body: Column(
++      children: [
++        DetailHeader.compact(
++          eyebrow: 'Facturación',
++          title: 'Sin permiso',
++          onBack: onBack,
++        ),
++        Expanded(
++          child: SafeArea(
++            top: false,
++            child: SingleChildScrollView(
++              child: EmptyStateView(
++                key: const Key('invoicing_permission_denied'),
++                icon: LucideIcons.lock,
++                iconColor: AppColors.textSecondary,
++                title: 'No tienes permiso para esta pantalla',
++                message: missingPermissionMessage(permission),
++              ),
++            ),
++          ),
++        ),
++      ],
++    ),
++  );
++}
++
++/// El inicio de la facturacion de quien todavia no tiene acceso activo
++/// («modo limitado» de la web): solo explica y, tras un rechazo, deja volver
++/// a pedirlo.
++class InvoicingLimitedAccessView extends StatefulWidget {
++  /// Crea la vista.
++  const InvoicingLimitedAccessView({
++    required this.access,
++    required this.onRequestAgain,
++    required this.onReload,
++    super.key,
++  });
++
++  /// El acceso, que no esta activo.
++  final InvoicingAccess access;
++
++  /// Vuelve a pedir acceso; devuelve el fallo si no se pudo.
++  final Future<Failure?> Function() onRequestAgain;
++
++  /// Vuelve a leer el acceso.
++  final VoidCallback onReload;
++
++  @override
++  State<InvoicingLimitedAccessView> createState() =>
++      _InvoicingLimitedAccessViewState();
++}
++
++class _InvoicingLimitedAccessViewState
++    extends State<InvoicingLimitedAccessView> {
++  bool _busy = false;
++  String? _error;
++
++  Future<void> _requestAgain() async {
++    setState(() {
++      _busy = true;
++      _error = null;
++    });
++    final failure = await widget.onRequestAgain();
++    if (!mounted) return;
++    setState(() {
++      _busy = false;
++      _error = failure?.message;
++    });
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final access = widget.access;
++    final rejected = access.status == InvoicingAccessStatus.rejected;
++    final who = access.representativeName ?? 'el representante legal';
++    final company = access.companyName ?? access.taxId;
++    return ListView(
++      padding: const EdgeInsets.fromLTRB(
++        AppSpacing.screenHorizontal,
++        AppSpacing.lg,
++        AppSpacing.screenHorizontal,
++        AppSpacing.xl,
++      ),
++      children: [
++        const Text('Tu acceso está en espera', style: AppTypography.taskTitle),
++        const SizedBox(height: AppSpacing.xxs),
++        Text('$company · ${access.taxId}', style: AppTypography.tabSubtitle),
++        const SizedBox(height: AppSpacing.lg),
++        InfoBanner.warning(
++          key: const Key('invoicing_limited_banner'),
++          title: 'Todavía no puedes facturar por esta empresa',
++          message: rejected
++              ? '$who rechazó tu solicitud. Puedes volver a pedirle acceso; '
++                    'mientras tanto, solo puedes ver el inicio y tus '
++                    'notificaciones.'
++              : 'Mientras $who no apruebe tu acceso, solo puedes ver el '
++                    'inicio y tus notificaciones.',
++        ),
++        if (_error case final error?) ...[
++          const SizedBox(height: AppSpacing.xs),
++          InfoBanner.error(
++            key: const Key('invoicing_limited_error'),
++            message: error,
++          ),
++        ],
++        const SizedBox(height: AppSpacing.lg),
++        if (rejected)
++          AppButton.primary(
++            key: const Key('invoicing_request_again'),
++            label: 'Volver a pedir acceso',
++            icon: LucideIcons.send,
++            isLoading: _busy,
++            onPressed: _busy ? null : _requestAgain,
++          )
++        else
++          AppButton.secondary(
++            key: const Key('invoicing_limited_reload'),
++            label: 'Ya me aprobaron: revisar',
++            icon: LucideIcons.refreshCw,
++            onPressed: widget.onReload,
++          ),
++      ],
++    );
++  }
++}
+diff --git a/lib/features/invoicing/presentation/widgets/invoicing_permission_gate.dart b/lib/features/invoicing/presentation/widgets/invoicing_permission_gate.dart
+new file mode 100644
+index 0000000..c036956
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/invoicing_permission_gate.dart
+@@ -0,0 +1,39 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_logic.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_access_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/invoicing_access_views.dart';
++
++/// Deja pasar a [child] solo si el rol de la persona incluye todos los
++/// permisos de [needs]; si no, explica cual falta (como la web: «No tienes
++/// permiso para esta pantalla»).
++///
++/// Es UX, no seguridad: el core valida cada accion. Sin dato del acceso
++/// (cargando, con error o un core que no lo publica) deja pasar.
++class InvoicingPermissionGate extends ConsumerWidget {
++  /// Crea el control.
++  const InvoicingPermissionGate({
++    required this.needs,
++    required this.child,
++    this.onBack,
++    super.key,
++  });
++
++  /// Permisos que pide la pantalla.
++  final List<InvoicingPermission> needs;
++
++  /// La pantalla.
++  final Widget child;
++
++  /// Volver desde el aviso.
++  final VoidCallback? onBack;
++
++  @override
++  Widget build(BuildContext context, WidgetRef ref) {
++    final access = ref.watch(invoicingAccessProvider).asData?.value;
++    final missing = firstMissingPermission(access, needs);
++    if (missing == null) return child;
++    return InvoicingPermissionDeniedView(permission: missing, onBack: onBack);
++  }
++}
+diff --git a/test/features/invoicing/invoicing_access_test.dart b/test/features/invoicing/invoicing_access_test.dart
+new file mode 100644
+index 0000000..347ac53
+--- /dev/null
++++ b/test/features/invoicing/invoicing_access_test.dart
+@@ -0,0 +1,345 @@
++import 'package:dio/dio.dart';
++import 'package:flutter/material.dart';
++import 'package:flutter_riverpod/flutter_riverpod.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:mocktail/mocktail.dart';
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/network/retry_interceptor.dart';
++import 'package:seniat/core/theme/app_theme.dart';
++import 'package:seniat/features/invoicing/data/dtos/invoicing_access_dto.dart';
++import 'package:seniat/features/invoicing/data/invoicing_access_repository_impl.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_logic.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_access_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/invoicing_permission_gate.dart';
++
++import '../../support/fake_invoicing_access.dart';
++
++class _MockDio extends Mock implements Dio {}
++
++Map<String, dynamic> _json({
++  String estado = 'ACTIVO',
++  List<Object?> permisos = const ['VER_FACTURAS', 'CREAR_FACTURAS'],
++  String? rol = 'FACTURADOR',
++}) => {
++  'rif': 'J-40123456-7',
++  'razonSocial': 'ALIMENTOS DEL VALLE, C.A.',
++  'tipoPersona': 'JURIDICA',
++  'estado': estado,
++  'representanteLegal': false,
++  'rol': rol,
++  'permisos': permisos,
++  'representante': {'nombre': 'Ana Pérez'},
++};
++
++void main() {
++  group('InvoicingAccessDto', () {
++    test('lee el acceso del core', () {
++      final access = InvoicingAccessDto.access(_json());
++
++      expect(access.taxId, 'J-40123456-7');
++      expect(access.companyName, 'ALIMENTOS DEL VALLE, C.A.');
++      expect(access.status, InvoicingAccessStatus.active);
++      expect(access.roleCode, 'FACTURADOR');
++      expect(access.representativeName, 'Ana Pérez');
++      expect(access.permissions, {
++        InvoicingPermission.viewInvoices,
++        InvoicingPermission.createInvoices,
++      });
++    });
++
++    test('descarta permisos desconocidos y tolera campos ausentes', () {
++      final access = InvoicingAccessDto.access({
++        'estado': 'ACTIVO',
++        'permisos': ['VER_FACTURAS', 'INVENTADO', 7, null],
++      });
++
++      expect(access.permissions, {InvoicingPermission.viewInvoices});
++      expect(access.roleCode, isNull);
++      expect(access.representativeName, isNull);
++      expect(access.taxId, isEmpty);
++    });
++
++    test('un estado desconocido se trata como pendiente', () {
++      expect(
++        InvoicingAccessDto.access(_json(estado: 'RARO')).status,
++        InvoicingAccessStatus.pending,
++      );
++      expect(
++        InvoicingAccessDto.access(_json(estado: 'RECHAZADO')).status,
++        InvoicingAccessStatus.rejected,
++      );
++    });
++  });
++
++  group('InvoicingAccess', () {
++    test('un acceso en espera no puede nada, aunque traiga permisos', () {
++      final waiting = accessOf(
++        status: InvoicingAccessStatus.pending,
++        permissions: InvoicingPermission.values.toSet(),
++      );
++
++      expect(waiting.isLimited, isTrue);
++      expect(
++        InvoicingPermission.values.any(waiting.can),
++        isFalse,
++      );
++    });
++
++    test('firstMissingPermission: el primero que falta, o ninguno', () {
++      final biller = accessOf(
++        permissions: {
++          InvoicingPermission.viewInvoices,
++          InvoicingPermission.createInvoices,
++        },
++      );
++
++      expect(
++        firstMissingPermission(biller, [
++          InvoicingPermission.viewInvoices,
++          InvoicingPermission.issueNotes,
++          InvoicingPermission.generateWithholdings,
++        ]),
++        InvoicingPermission.issueNotes,
++      );
++      expect(
++        firstMissingPermission(biller, [InvoicingPermission.viewInvoices]),
++        isNull,
++      );
++      expect(
++        firstMissingPermission(null, InvoicingPermission.values),
++        isNull,
++        reason: 'sin dato del acceso no se restringe',
++      );
++    });
++
++    test('el aviso usa el rotulo del permiso, como la web', () {
++      expect(
++        missingPermissionMessage(InvoicingPermission.issueNotes),
++        'Tu rol no incluye «Emitir notas de crédito y débito». Pídeselo a '
++        'quien gestiona las personas y accesos de la empresa.',
++      );
++    });
++
++    test('rotula los roles del core', () {
++      expect(invoicingRoleLabel('SOLO_VISUALIZACION'), 'Solo visualización');
++      expect(invoicingRoleLabel('REPRESENTANTE_LEGAL'), 'Representante legal');
++      expect(invoicingRoleLabel('OTRO'), 'OTRO');
++      expect(invoicingRoleLabel(null), isNull);
++      expect(invoicingRoleLabel(''), isNull);
++    });
++  });
++
++  group('InvoicingAccessRepositoryImpl', () {
++    late _MockDio dio;
++    late InvoicingAccessRepositoryImpl repository;
++
++    Response<Map<String, dynamic>> ok(Map<String, dynamic> data) => Response(
++      data: data,
++      statusCode: 200,
++      requestOptions: RequestOptions(path: '/x'),
++    );
++
++    DioException problem(int status, [Object? body]) {
++      final options = RequestOptions(path: '/x');
++      final exception = DioException(
++        requestOptions: options,
++        type: DioExceptionType.badResponse,
++        response: Response(
++          statusCode: status,
++          requestOptions: options,
++          data: body,
++        ),
++      );
++      return exception.copyWith(error: failureFrom(exception));
++    }
++
++    setUp(() {
++      dio = _MockDio();
++      repository = InvoicingAccessRepositoryImpl(dio);
++    });
++
++    test('myAccess lee /api/v1/accesos/mi-acceso', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(InvoicingAccessRepositoryImpl.path),
++      ).thenAnswer((_) async => ok(_json()));
++
++      final result = await repository.myAccess();
++
++      final access = (result as Success<InvoicingAccess?>).value!;
++      expect(access.roleCode, 'FACTURADOR');
++    });
++
++    test(
++      'un 404 o 501 es «el core no lo publica»: null, no un fallo',
++      () async {
++        for (final status in [404, 501]) {
++          when(
++            () => dio.get<Map<String, dynamic>>(any()),
++          ).thenThrow(problem(status));
++
++          final result = await repository.myAccess();
++
++          expect((result as Success<InvoicingAccess?>).value, isNull);
++        }
++      },
++    );
++
++    test('otro fallo vuelve como Error', () async {
++      when(
++        () => dio.get<Map<String, dynamic>>(any()),
++      ).thenThrow(problem(500, {'detail': 'Se cayó.'}));
++
++      expect(await repository.myAccess(), isA<Error<InvoicingAccess?>>());
++    });
++
++    test('requestAgain hace POST sin reintento y lee el acceso', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          '${InvoicingAccessRepositoryImpl.path}/solicitud',
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer((_) async => ok(_json(estado: 'PENDIENTE', permisos: [])));
++
++      final result = await repository.requestAgain();
++
++      final access = (result as Success<InvoicingAccess>).value;
++      expect(access.status, InvoicingAccessStatus.pending);
++      final options =
++          verify(
++                () => dio.post<Map<String, dynamic>>(
++                  any(),
++                  options: captureAny(named: 'options'),
++                ),
++              ).captured.single
++              as Options;
++      expect(options.extra?[RetryInterceptor.noRetryFlag], isTrue);
++    });
++
++    test('requestAgain con un 409 trae el mensaje del core', () async {
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          any(),
++          options: any(named: 'options'),
++        ),
++      ).thenThrow(
++        problem(409, {
++          'codigo': 'ACCESO_YA_APROBADO',
++          'detail': 'Ya tienes acceso a esta empresa.',
++        }),
++      );
++
++      final failure =
++          ((await repository.requestAgain()) as Error<InvoicingAccess>).failure;
++
++      expect(failure.message, 'Ya tienes acceso a esta empresa.');
++    });
++  });
++
++  group('invoicingCan e InvoicingPermissionGate', () {
++    Future<void> pumpGate(
++      WidgetTester tester,
++      FakeInvoicingAccessRepository repository, {
++      List<InvoicingPermission> needs = const [InvoicingPermission.issueNotes],
++    }) async {
++      await tester.pumpWidget(
++        ProviderScope(
++          overrides: [
++            invoicingAccessRepositoryProvider.overrideWithValue(repository),
++          ],
++          child: MaterialApp(
++            theme: AppTheme.light,
++            home: InvoicingPermissionGate(
++              needs: needs,
++              onBack: () {},
++              child: const Scaffold(body: Text('PANTALLA')),
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++    }
++
++    testWidgets('deja pasar a quien tiene el permiso', (tester) async {
++      await pumpGate(
++        tester,
++        FakeInvoicingAccessRepository(
++          accessOf(permissions: {InvoicingPermission.issueNotes}),
++        ),
++      );
++
++      expect(find.text('PANTALLA'), findsOneWidget);
++    });
++
++    testWidgets('explica qué permiso falta y no muestra la pantalla', (
++      tester,
++    ) async {
++      await pumpGate(
++        tester,
++        FakeInvoicingAccessRepository(
++          accessOf(permissions: {InvoicingPermission.viewInvoices}),
++        ),
++      );
++
++      expect(find.text('PANTALLA'), findsNothing);
++      expect(find.text('No tienes permiso para esta pantalla'), findsOneWidget);
++      expect(
++        find.textContaining('Emitir notas de crédito y débito'),
++        findsOneWidget,
++      );
++    });
++
++    testWidgets('un core que no publica el acceso no restringe', (
++      tester,
++    ) async {
++      await pumpGate(tester, FakeInvoicingAccessRepository(null));
++
++      expect(find.text('PANTALLA'), findsOneWidget);
++    });
++
++    testWidgets('acceso en espera: ninguna pantalla se abre', (tester) async {
++      await pumpGate(
++        tester,
++        FakeInvoicingAccessRepository(
++          accessOf(
++            status: InvoicingAccessStatus.pending,
++            permissions: InvoicingPermission.values.toSet(),
++          ),
++        ),
++      );
++
++      expect(find.text('PANTALLA'), findsNothing);
++    });
++
++    test('un fallo al leer el acceso no restringe (el core valida)', () async {
++      final container = ProviderContainer(
++        overrides: [
++          invoicingAccessRepositoryProvider.overrideWithValue(
++            _FailingAccessRepository(),
++          ),
++        ],
++      );
++      addTearDown(container.dispose);
++      await container
++          .read(invoicingAccessProvider.future)
++          .then<void>((_) {}, onError: (_) {});
++
++      expect(
++        container.read(
++          invoicingCanProvider(InvoicingPermission.createInvoices),
++        ),
++        isTrue,
++      );
++    });
++  });
++}
++
++class _FailingAccessRepository extends FakeInvoicingAccessRepository {
++  _FailingAccessRepository() : super(null);
++
++  @override
++  Future<Result<InvoicingAccess?>> myAccess() async =>
++      const Error(NetworkFailure());
++}
+diff --git a/test/features/invoicing/presentation/invoice_document_screen_test.dart b/test/features/invoicing/presentation/invoice_document_screen_test.dart
+index a44d3b6..79eb658 100644
+--- a/test/features/invoicing/presentation/invoice_document_screen_test.dart
++++ b/test/features/invoicing/presentation/invoice_document_screen_test.dart
+@@ -100,6 +100,7 @@ Future<void> _pump(
+   VoidCallback? onBack,
+   DateTime? now,
+   Future<Result<DocumentTracking>> Function()? tracking,
++  bool mayWithhold = true,
+ }) async {
+   tester.view.physicalSize = surfaceSize;
+   tester.view.devicePixelRatio = 1;
+@@ -172,6 +173,7 @@ Future<void> _pump(
+           onCreditNote: onCreditNote,
+           onDebitNote: onDebitNote,
+           onWithholding: onWithholding,
++          mayWithhold: mayWithhold,
+           onWithholdingVoucher: onWithholdingVoucher,
+           onConverted: onConverted,
+           pdfBuilder: pdfBuilder ?? (_) async => Uint8List.fromList([37, 80]),
+@@ -454,6 +456,21 @@ void main() {
+       expect(called, 1);
+     });
+ 
++    testWidgets('without the role permission it does not offer to withhold', (
++      tester,
++    ) async {
++      await _pump(
++        tester,
++        document: fullDoc(),
++        withholding: const Success(WithholdingStatus.pending),
++        onWithholding: () {},
++        mayWithhold: false,
++      );
++
++      expect(find.text('Retención pendiente'), findsOneWidget);
++      expect(find.text('Generar comprobante de retención'), findsNothing);
++    });
++
+     testWidgets('no withholding action when it is already issued', (
+       tester,
+     ) async {
+diff --git a/test/features/invoicing/presentation/invoicing_screen_test.dart b/test/features/invoicing/presentation/invoicing_screen_test.dart
+index e4343f1..b03c387 100644
+--- a/test/features/invoicing/presentation/invoicing_screen_test.dart
++++ b/test/features/invoicing/presentation/invoicing_screen_test.dart
+@@ -14,9 +14,11 @@ import 'package:seniat/core/widgets/detail_header.dart';
+ import 'package:seniat/core/widgets/featured_card.dart';
+ import 'package:seniat/core/widgets/header_round_button.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
+ import 'package:seniat/features/invoicing/domain/entities/invoicing_module.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_status.dart';
+ import 'package:seniat/features/invoicing/domain/fiscal_documents_repository.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_access_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/invoicing_screen.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/bolivares_amount.dart';
+@@ -25,6 +27,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeleto
+ import 'package:seniat/features/invoicing/presentation/widgets/month_summary_card.dart';
+ import 'package:seniat/features/invoicing/presentation/withholding_providers.dart';
+ 
++import '../../../support/fake_invoicing_access.dart';
+ import '../../../support/fiscal_documents.dart';
+ import '../../../support/navigation_bar.dart';
+ import '../withholding_test_support.dart';
+@@ -75,8 +78,12 @@ Future<void> _pump(
+   VoidCallback? onCertificate,
+   VoidCallback? onMyCode,
+   VoidCallback? onCustomization,
++  VoidCallback? onCatalog,
++  VoidCallback? onDispatches,
+   Completer<void>? hold,
+   DocumentTab initialTab = DocumentTab.issued,
++  InvoicingAccess? access,
++  FakeInvoicingAccessRepository? accessRepository,
+ }) async {
+   tester.view.physicalSize = surfaceSize;
+   tester.view.devicePixelRatio = 1;
+@@ -113,6 +120,10 @@ Future<void> _pump(
+       fiscalDocumentsRepositoryProvider.overrideWithValue(_repository),
+       withholdingRepositoryProvider.overrideWithValue(withholdings),
+       sessionTaxpayerProvider.overrideWithValue(_identity),
++      if (access != null || accessRepository != null)
++        invoicingAccessRepositoryProvider.overrideWithValue(
++          accessRepository ?? FakeInvoicingAccessRepository(access),
++        ),
+     ],
+   );
+   addTearDown(container.dispose);
+@@ -139,6 +150,8 @@ Future<void> _pump(
+           onCertificate: onCertificate,
+           onMyCode: onMyCode,
+           onCustomization: onCustomization,
++          onCatalog: onCatalog,
++          onDispatches: onDispatches,
+         ),
+       ),
+     ),
+@@ -264,6 +277,179 @@ void main() {
+     });
+   });
+ 
++  group('permisos del rol', () {
++    const viewer = {InvoicingPermission.viewInvoices};
++    const biller = {
++      InvoicingPermission.viewInvoices,
++      InvoicingPermission.createInvoices,
++      InvoicingPermission.issueNotes,
++      InvoicingPermission.generateWithholdings,
++    };
++
++    Future<void> pumpAs(
++      WidgetTester tester, {
++      InvoicingAccess? access,
++      FakeInvoicingAccessRepository? accessRepository,
++    }) => _pump(
++      tester,
++      access: access,
++      accessRepository: accessRepository,
++      onNewInvoice: () {},
++      onNewProforma: () {},
++      onQrInvoice: () {},
++      onBooks: () {},
++      onCertificate: () {},
++      onCatalog: () {},
++      onDispatches: () {},
++    );
++
++    bool enabled(WidgetTester tester, String title) {
++      final inkWell = find.ancestor(
++        of: find.text(title),
++        matching: find.byType(InkWell),
++      );
++      return tester.widget<InkWell>(inkWell.first).onTap != null;
++    }
++
++    testWidgets('solo visualización: no emite y lo explica', (tester) async {
++      await pumpAs(
++        tester,
++        access: accessOf(
++          permissions: viewer,
++          roleCode: 'SOLO_VISUALIZACION',
++        ),
++      );
++
++      expect(find.byType(HeaderRoundButton), findsNothing);
++      expect(find.byType(FeaturedCard), findsNothing);
++      expect(enabled(tester, 'Proforma'), isFalse);
++      expect(enabled(tester, 'Con QR'), isFalse);
++      expect(enabled(tester, 'Despachos'), isFalse);
++      expect(enabled(tester, 'Certificado'), isFalse);
++      expect(enabled(tester, 'Mi catálogo'), isTrue);
++      expect(enabled(tester, 'Libros'), isTrue);
++      expect(find.text('Sin permiso'), findsNWidgets(4));
++      expect(
++        find.text('RIF J000000011 · Solo visualización'),
++        findsOneWidget,
++      );
++    });
++
++    testWidgets('facturador: emite pero no administra el certificado', (
++      tester,
++    ) async {
++      await pumpAs(
++        tester,
++        access: accessOf(permissions: biller, roleCode: 'FACTURADOR'),
++      );
++
++      expect(find.byType(FeaturedCard), findsOneWidget);
++      expect(enabled(tester, 'Proforma'), isTrue);
++      expect(enabled(tester, 'Despachos'), isTrue);
++      expect(enabled(tester, 'Certificado'), isFalse);
++      expect(find.text('Sin permiso'), findsOneWidget);
++    });
++
++    testWidgets('sin «Ver facturas» se esconden las listas y los libros', (
++      tester,
++    ) async {
++      await pumpAs(
++        tester,
++        access: accessOf(
++          permissions: {InvoicingPermission.createInvoices},
++        ),
++      );
++
++      expect(find.byKey(const Key('invoicing_documents_hidden')), findsOne);
++      expect(enabled(tester, 'Mi catálogo'), isFalse);
++      expect(enabled(tester, 'Libros'), isFalse);
++    });
++
++    testWidgets('administrador: todo disponible', (tester) async {
++      await pumpAs(
++        tester,
++        access: accessOf(
++          permissions: InvoicingPermission.values.toSet(),
++          roleCode: 'ADMINISTRADOR',
++        ),
++      );
++      expect(find.text('Sin permiso'), findsNothing);
++      expect(enabled(tester, 'Certificado'), isTrue);
++    });
++
++    testWidgets('un core que no publica el acceso: sin restricciones', (
++      tester,
++    ) async {
++      await pumpAs(
++        tester,
++        accessRepository: FakeInvoicingAccessRepository(null),
++      );
++      expect(find.text('Sin permiso'), findsNothing);
++      expect(find.byKey(const Key('invoicing_role_line')), findsOneWidget);
++    });
++
++    testWidgets('acceso en espera: solo explica, sin accesos ni lista', (
++      tester,
++    ) async {
++      await pumpAs(
++        tester,
++        access: accessOf(
++          status: InvoicingAccessStatus.pending,
++          representativeName: 'Ana Pérez',
++        ),
++      );
++
++      expect(find.byKey(const Key('invoicing_limited_banner')), findsOneWidget);
++      expect(
++        find.textContaining('Mientras Ana Pérez no apruebe tu acceso'),
++        findsOneWidget,
++      );
++      expect(find.byType(HeaderRoundButton), findsNothing);
++      expect(find.text('Proforma'), findsNothing);
++      expect(find.byKey(const Key('invoicing_request_again')), findsNothing);
++    });
++
++    testWidgets('acceso rechazado: vuelve a pedirlo', (tester) async {
++      final repository = FakeInvoicingAccessRepository(
++        accessOf(
++          status: InvoicingAccessStatus.rejected,
++          representativeName: 'Ana Pérez',
++        ),
++        requestResult: Success(
++          accessOf(
++            status: InvoicingAccessStatus.pending,
++            representativeName: 'Ana Pérez',
++          ),
++        ),
++      );
++      await pumpAs(tester, accessRepository: repository);
++
++      expect(find.textContaining('rechazó tu solicitud'), findsOneWidget);
++      await tester.tap(find.byKey(const Key('invoicing_request_again')));
++      await tester.pumpAndSettle();
++
++      expect(repository.requests, 1);
++      expect(find.byKey(const Key('invoicing_request_again')), findsNothing);
++      expect(find.textContaining('no apruebe tu acceso'), findsOneWidget);
++    });
++
++    testWidgets('si volver a pedirlo falla, lo dice', (tester) async {
++      final repository = FakeInvoicingAccessRepository(
++        accessOf(status: InvoicingAccessStatus.rejected),
++        requestResult: const Error(
++          ValidationFailure(message: 'Ya tienes una solicitud en espera.'),
++        ),
++      );
++      await pumpAs(tester, accessRepository: repository);
++
++      await tester.tap(find.byKey(const Key('invoicing_request_again')));
++      await tester.pumpAndSettle();
++
++      expect(find.text('Ya tienes una solicitud en espera.'), findsOneWidget);
++      expect(find.byKey(const Key('invoicing_request_again')), findsOneWidget);
++    });
++  });
++
+   group('accesos', () {
+     testWidgets('cada uno llama a su callback', (tester) async {
+       final calls = <String>[];
+diff --git a/test/support/fake_invoicing_access.dart b/test/support/fake_invoicing_access.dart
+new file mode 100644
+index 0000000..7fa4c22
+--- /dev/null
++++ b/test/support/fake_invoicing_access.dart
+@@ -0,0 +1,50 @@
++import 'package:seniat/core/error/failure.dart';
++import 'package:seniat/core/error/result.dart';
++import 'package:seniat/features/invoicing/domain/entities/invoicing_access.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_access_repository.dart';
++
++/// El acceso a la facturacion de una persona, para las pruebas.
++InvoicingAccess accessOf({
++  Set<InvoicingPermission> permissions = const {},
++  InvoicingAccessStatus status = InvoicingAccessStatus.active,
++  String? roleCode,
++  String? representativeName,
++}) => InvoicingAccess(
++  taxId: 'J000000011',
++  companyName: 'COMERCIALIZADORA HORIZONTE, C.A.',
++  status: status,
++  roleCode: roleCode,
++  representativeName: representativeName,
++  permissions: permissions,
++);
++
++/// Un [InvoicingAccessRepository] que responde lo que se le dice.
++class FakeInvoicingAccessRepository implements InvoicingAccessRepository {
++  /// Crea el repositorio con el [access] que ve la persona.
++  FakeInvoicingAccessRepository(this.access, {this.requestResult});
++
++  /// El acceso que responde `myAccess` (`null`: el core no lo publica).
++  InvoicingAccess? access;
++
++  /// Lo que responde `requestAgain`.
++  Result<InvoicingAccess>? requestResult;
++
++  /// Cuantas veces se pidio el acceso.
++  int reads = 0;
++
++  /// Cuantas veces se volvio a pedir acceso.
++  int requests = 0;
++
++  @override
++  Future<Result<InvoicingAccess?>> myAccess() async {
++    reads++;
++    return Success(access);
++  }
++
++  @override
++  Future<Result<InvoicingAccess>> requestAgain() async {
++    requests++;
++    return requestResult ??
++        const Error(UnknownFailure(message: 'Sin respuesta de prueba.'));
++  }
++}
+-- 
+2.56.1.windows.1
+

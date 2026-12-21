@@ -1,0 +1,614 @@
+From 3f1e9bd9b3e5207356a1fff6d8350bcc7dc134d7 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 14:41:25 -0400
+Subject: [PATCH] =?UTF-8?q?Libros:=20el=20bot=C3=B3n=20Excel=20arma=20un?=
+ =?UTF-8?q?=20.xlsx=20de=20verdad?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Escritor de .xlsx sobre archive (dependencia directa, aprobada) con
+montos numéricos, encabezado fijo y totales; sin el paquete excel, que
+choca con pdf. El PDF sigue siendo el del core.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  22 ++
+ lib/core/files/xlsx_writer.dart               | 233 ++++++++++++++++++
+ .../invoicing/domain/books_logic.dart         |  83 +++++++
+ .../screens/invoicing_books_screen.dart       |  17 +-
+ pubspec.lock                                  |   2 +-
+ pubspec.yaml                                  |   3 +
+ .../invoicing/domain/books_logic_test.dart    |  88 +++++++
+ .../presentation/books_screen_test.dart       |  14 +-
+ 8 files changed, 449 insertions(+), 13 deletions(-)
+ create mode 100644 lib/core/files/xlsx_writer.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..bf91d1b 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,25 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Libros: Excel de verdad (.xlsx) (A2, 19/12/2026)
++
++El botón **Excel** de «Libros de compra y venta» ya no comparte un CSV: arma
++un **.xlsx** (`libro-de-ventas-2026-10.xlsx`) y lo ofrece por la hoja de
++compartir.
++
++- **Sin paquete de Excel:** el paquete `excel` no se puede usar (pide `xml` <7
++  y `pdf` pide `xml` ^7). `core/files/xlsx_writer.dart` arma el archivo sobre
++  `archive` (declarado como dependencia directa, aprobado el 19/12/2026;
++  ya venía como transitiva): un .zip con las partes mínimas de OOXML (libro,
++  una hoja, estilos), textos en línea y sin fórmulas.
++- **Contenido** (`bookXlsx`, igual que `bookCsv`): título del libro, titular y
++  RIF; encabezado en negrita y fijo al desplazarse; un asiento por fila con
++  las 23 columnas; totales del período al final. Los **montos son números**
++  con formato `#,##0.00` (se suman y ordenan; Excel los muestra con el
++  separador de su idioma) y la nota de crédito va en negativo. Un texto que
++  empieza con `=`, `+`, `-` o `@` queda como texto, nunca como fórmula.
++- **Verificado** abriendo el archivo en Excel (valores numéricos y suma de los
++  asientos = totales). `bookCsv` se conserva (con sus pruebas) pero la pantalla
++  ya no lo usa.
++- **El PDF** sigue siendo el que arma el core.
+diff --git a/lib/core/files/xlsx_writer.dart b/lib/core/files/xlsx_writer.dart
+new file mode 100644
+index 0000000..07d3f9b
+--- /dev/null
++++ b/lib/core/files/xlsx_writer.dart
+@@ -0,0 +1,233 @@
++// El XML va partido en lineas de 80 columnas a mitad de etiqueta: los textos
++// adyacentes se pegan sin espacio a proposito.
++// ignore_for_file: missing_whitespace_between_adjacent_strings
++
++import 'dart:convert';
++import 'dart:typed_data';
++
++import 'package:archive/archive.dart';
++
++/// Una celda de la hoja: texto, entero o monto en centimos.
++sealed class XlsxCell {
++  const XlsxCell();
++
++  /// Texto (en negrita si [bold]). Nunca se lee como formula.
++  const factory XlsxCell.text(String value, {bool bold}) = XlsxText;
++
++  /// Numero entero, sin formato de moneda.
++  const factory XlsxCell.integer(int value) = XlsxInteger;
++
++  /// Monto en centimos: llega a Excel como numero con dos decimales, para
++  /// que se pueda sumar y ordenar.
++  const factory XlsxCell.amount(int cents, {bool bold}) = XlsxAmount;
++}
++
++/// Celda de texto.
++final class XlsxText extends XlsxCell {
++  /// Crea una celda de texto.
++  const XlsxText(this.value, {this.bold = false});
++
++  /// El texto.
++  final String value;
++
++  /// Si va en negrita.
++  final bool bold;
++}
++
++/// Celda con un entero.
++final class XlsxInteger extends XlsxCell {
++  /// Crea una celda con un entero.
++  const XlsxInteger(this.value);
++
++  /// El numero.
++  final int value;
++}
++
++/// Celda con un monto en centimos.
++final class XlsxAmount extends XlsxCell {
++  /// Crea una celda con un monto.
++  const XlsxAmount(this.cents, {this.bold = false});
++
++  /// El monto en centimos.
++  final int cents;
++
++  /// Si va en negrita.
++  final bool bold;
++}
++
++// Indices de `cellXfs` en styles.xml.
++const _styleBold = 1;
++const _styleAmount = 2;
++const _styleBoldAmount = 3;
++
++/// Arma un .xlsx de una hoja sin paquetes de Excel: un .zip con las partes
++/// minimas del formato abierto (OOXML). Los textos van en linea, sin tabla
++/// de textos compartidos, y los montos como numeros con formato `#,##0.00`.
++///
++/// [columnWidths] son anchos en caracteres; [frozenRows] deja fijas las filas
++/// de arriba al desplazarse.
++Uint8List buildXlsx({
++  required String sheetName,
++  required List<List<XlsxCell>> rows,
++  List<double> columnWidths = const [],
++  int frozenRows = 0,
++}) {
++  final archive = Archive()
++    ..add(_part('[Content_Types].xml', _contentTypes))
++    ..add(_part('_rels/.rels', _rootRels))
++    ..add(_part('xl/workbook.xml', _workbook(sheetName)))
++    ..add(_part('xl/_rels/workbook.xml.rels', _workbookRels))
++    ..add(_part('xl/styles.xml', _styles))
++    ..add(
++      _part(
++        'xl/worksheets/sheet1.xml',
++        _sheet(rows, columnWidths, frozenRows),
++      ),
++    );
++  return ZipEncoder().encodeBytes(archive);
++}
++
++ArchiveFile _part(String name, String xml) =>
++    ArchiveFile.bytes(name, utf8.encode(xml));
++
++const _xmlHeader = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
++const _mainNs = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main';
++const _relNs =
++    'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
++const _pkgRelNs =
++    'http://schemas.openxmlformats.org/package/2006/relationships';
++
++const _contentTypes =
++    '$_xmlHeader<Types xmlns="http://schemas.openxmlformats.org/package/2006/'
++    'content-types">'
++    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-'
++    'package.relationships+xml"/>'
++    '<Default Extension="xml" ContentType="application/xml"/>'
++    '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.'
++    'openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
++    '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/'
++    'vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
++    '<Override PartName="/xl/styles.xml" ContentType="application/vnd.'
++    'openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
++    '</Types>';
++
++const _rootRels =
++    '$_xmlHeader<Relationships xmlns="$_pkgRelNs">'
++    '<Relationship Id="rId1" Type="$_relNs/officeDocument" '
++    'Target="xl/workbook.xml"/>'
++    '</Relationships>';
++
++const _workbookRels =
++    '$_xmlHeader<Relationships xmlns="$_pkgRelNs">'
++    '<Relationship Id="rId1" Type="$_relNs/worksheet" '
++    'Target="worksheets/sheet1.xml"/>'
++    '<Relationship Id="rId2" Type="$_relNs/styles" Target="styles.xml"/>'
++    '</Relationships>';
++
++String _workbook(String sheetName) =>
++    '$_xmlHeader<workbook xmlns="$_mainNs" xmlns:r="$_relNs">'
++    '<sheets><sheet name="${_escape(_safeSheetName(sheetName))}" sheetId="1" '
++    'r:id="rId1"/></sheets></workbook>';
++
++// 0 normal, 1 negrita, 2 monto, 3 monto en negrita (numFmt 4 = #,##0.00).
++const _styles =
++    '$_xmlHeader<styleSheet xmlns="$_mainNs">'
++    '<fonts count="2">'
++    '<font><sz val="11"/><name val="Calibri"/></font>'
++    '<font><b/><sz val="11"/><name val="Calibri"/></font>'
++    '</fonts>'
++    '<fills count="2"><fill><patternFill patternType="none"/></fill>'
++    '<fill><patternFill patternType="gray125"/></fill></fills>'
++    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/>'
++    '</border></borders>'
++    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" '
++    'borderId="0"/></cellStyleXfs>'
++    '<cellXfs count="4">'
++    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
++    '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" '
++    'applyFont="1"/>'
++    '<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" '
++    'applyNumberFormat="1"/>'
++    '<xf numFmtId="4" fontId="1" fillId="0" borderId="0" xfId="0" '
++    'applyNumberFormat="1" applyFont="1"/>'
++    '</cellXfs>'
++    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" '
++    'builtinId="0"/></cellStyles>'
++    '</styleSheet>';
++
++String _sheet(List<List<XlsxCell>> rows, List<double> widths, int frozen) {
++  final out = StringBuffer('$_xmlHeader<worksheet xmlns="$_mainNs">');
++  if (frozen > 0) {
++    out.write(
++      '<sheetViews><sheetView workbookViewId="0"><pane ySplit="$frozen" '
++      'topLeftCell="A${frozen + 1}" activePane="bottomLeft" state="frozen"/>'
++      '</sheetView></sheetViews>',
++    );
++  }
++  if (widths.isNotEmpty) {
++    out.write('<cols>');
++    for (var i = 0; i < widths.length; i++) {
++      out.write(
++        '<col min="${i + 1}" max="${i + 1}" width="${widths[i]}" '
++        'customWidth="1"/>',
++      );
++    }
++    out.write('</cols>');
++  }
++  out.write('<sheetData>');
++  for (var r = 0; r < rows.length; r++) {
++    out.write('<row r="${r + 1}">');
++    for (var c = 0; c < rows[r].length; c++) {
++      out.write(_cell(rows[r][c], '${_columnName(c)}${r + 1}'));
++    }
++    out.write('</row>');
++  }
++  out.write('</sheetData></worksheet>');
++  return out.toString();
++}
++
++String _cell(XlsxCell cell, String ref) => switch (cell) {
++  XlsxText(:final value) when value.isEmpty => '',
++  XlsxText(:final value, :final bold) =>
++    '<c r="$ref" t="inlineStr"${bold ? ' s="$_styleBold"' : ''}>'
++        '<is><t xml:space="preserve">${_escape(value)}</t></is></c>',
++  XlsxInteger(:final value) => '<c r="$ref"><v>$value</v></c>',
++  XlsxAmount(:final cents, :final bold) =>
++    '<c r="$ref" s="${bold ? _styleBoldAmount : _styleAmount}">'
++        '<v>${_decimal(cents)}</v></c>',
++};
++
++/// Centimos a `123.45` sin pasar por doubles.
++String _decimal(int cents) {
++  final abs = cents.abs();
++  final sign = cents < 0 ? '-' : '';
++  return '$sign${abs ~/ 100}.${(abs % 100).toString().padLeft(2, '0')}';
++}
++
++/// 0 → A, 25 → Z, 26 → AA.
++String _columnName(int index) {
++  var n = index;
++  var name = '';
++  do {
++    name = String.fromCharCode(65 + n % 26) + name;
++    n = n ~/ 26 - 1;
++  } while (n >= 0);
++  return name;
++}
++
++final _invalidXml = RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F]');
++
++String _escape(String value) => value
++    .replaceAll(_invalidXml, '')
++    .replaceAll('&', '&amp;')
++    .replaceAll('<', '&lt;')
++    .replaceAll('>', '&gt;')
++    .replaceAll('"', '&quot;');
++
++/// Excel no admite `[ ] : * ? / \` en el nombre de la hoja ni mas de 31
++/// caracteres.
++String _safeSheetName(String name) {
++  final clean = name.replaceAll(RegExp(r'[\[\]:*?/\\]'), ' ').trim();
++  final short = clean.length > 31 ? clean.substring(0, 31) : clean;
++  return short.isEmpty ? 'Hoja1' : short;
++}
+diff --git a/lib/features/invoicing/domain/books_logic.dart b/lib/features/invoicing/domain/books_logic.dart
+index 389c39c..fb62f90 100644
+--- a/lib/features/invoicing/domain/books_logic.dart
++++ b/lib/features/invoicing/domain/books_logic.dart
+@@ -1,3 +1,6 @@
++import 'dart:typed_data';
++
++import 'package:seniat/core/files/xlsx_writer.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ 
+@@ -268,6 +271,86 @@ String bookCsv(Book book, String holder) {
+       '\r\n';
+ }
+ 
++/// El libro como un .xlsx de verdad (no un CSV): las mismas columnas y filas
++/// que [bookCsv], pero con los montos como numeros con dos decimales (se
++/// pueden sumar y ordenar), encabezado en negrita y fijo al desplazarse, y
++/// los totales del periodo al final. Los textos nunca se leen como formulas.
++Uint8List bookXlsx(Book book, String holder) {
++  final header = [
++    'Nº',
++    'Fecha',
++    'Tipo',
++    'Número',
++    'Nº de control',
++    'Afecta',
++    'RIF',
++    bookPartyLabel(book.kind),
++    'Comprobante de retención',
++    'Fecha de retención',
++    for (final column in BookAmountColumn.values) column.label,
++    'Observación',
++  ];
++  XlsxCell text(String value) => XlsxCell.text(value);
++  return buildXlsx(
++    sheetName: bookTitle(book.kind),
++    frozenRows: 3,
++    columnWidths: [
++      6,
++      12,
++      18,
++      16,
++      16,
++      16,
++      14,
++      32,
++      22,
++      16,
++      for (final _ in BookAmountColumn.values) 16,
++      30,
++    ],
++    rows: [
++      [
++        XlsxCell.text(
++          '${bookTitle(book.kind)} · ${periodSlash(book.period)}',
++          bold: true,
++        ),
++        for (final value in ['', '', '', '', '', '', holder, book.taxId])
++          text(value),
++      ],
++      const [],
++      [for (final label in header) XlsxCell.text(label, bold: true)],
++      for (final entry in book.entries)
++        [
++          XlsxCell.integer(entry.position),
++          text(formatShortDate(entry.date)),
++          text(bookEntryTypeLabel(entry.type)),
++          text(entry.number),
++          text(entry.controlNumber ?? ''),
++          text(entry.affectsNumber ?? ''),
++          text(entry.counterpartyTaxId),
++          text(entry.counterpartyName),
++          text(entry.withholdingNumber ?? ''),
++          text(switch (entry.withholdingDate) {
++            final date? => formatShortDate(date),
++            null => '',
++          }),
++          for (final column in BookAmountColumn.values)
++            XlsxCell.amount(entry.amounts.of(column)),
++          text(bookEntryMarks(entry).join(', ')),
++        ],
++      [
++        XlsxCell.text(
++          'Totales del período · ${book.count} asientos',
++          bold: true,
++        ),
++        for (var i = 0; i < 9; i++) text(''),
++        for (final column in BookAmountColumn.values)
++          XlsxCell.amount(book.totals.of(column), bold: true),
++      ],
++    ],
++  );
++}
++
+ /// Si el mes cerrado ya no coincide con lo declarado: entro algo despues del
+ /// cierre o lo que dicen hoy los libros difiere de lo guardado.
+ bool booksDifferFromDeclared(BookPeriod detail) {
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+index 9c444d8..a2a7263 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+@@ -1,5 +1,3 @@
+-import 'dart:convert';
+-
+ import 'package:flutter/material.dart';
+ import 'package:flutter_riverpod/flutter_riverpod.dart';
+ import 'package:seniat/core/device/device_providers.dart';
+@@ -34,11 +32,14 @@ import 'package:seniat/features/invoicing/presentation/widgets/forma30_card.dart
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/show_more_button.dart';
+ 
++const _xlsxMimeType =
++    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
++
+ /// Libros de compra y venta del IVA: «Libros de compra y venta».
+ ///
+ /// Se ven por mes (el mas reciente por defecto), con lo que se declara, el
+ /// calculo, los asientos de ventas o de compras, sus totales y, en ventas, el
+-/// resumen para la Forma 30. Se exportan a Excel (CSV, armado aqui) o PDF (el
++/// resumen para la Forma 30. Se exportan a Excel (.xlsx, armado aqui) o PDF (el
+ /// que arma el core) por la hoja de compartir. Un mes terminado y abierto se
+ /// puede cerrar cuando el repositorio lo permite; contra el core no hay
+ /// cierre y el saldo sale de los dos libros.
+@@ -89,16 +90,16 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+     return box.localToGlobal(Offset.zero) & box.size;
+   }
+ 
+-  Future<void> _exportCsv(BuildContext context, BooksData data) async {
++  Future<void> _exportExcel(BuildContext context, BooksData data) async {
+     final book = data.bookOf(_kind);
+     if (book == null) return;
+     final origin = _originOf(context);
+     final share = ref.read(fileShareServiceProvider);
+     try {
+       await share.share(
+-        bytes: utf8.encode(bookCsv(book, data.holderName)),
+-        fileName: bookFileName(_kind, data.period, 'csv'),
+-        mimeType: 'text/csv',
++        bytes: bookXlsx(book, data.holderName),
++        fileName: bookFileName(_kind, data.period, 'xlsx'),
++        mimeType: _xlsxMimeType,
+         origin: origin,
+       );
+     } on Object catch (error, stackTrace) {
+@@ -332,7 +333,7 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+                       label: 'Excel',
+                       icon: LucideIcons.download,
+                       size: AppButtonSize.md,
+-                      onPressed: () => _exportCsv(context, data),
++                      onPressed: () => _exportExcel(context, data),
+                     ),
+                   ),
+                 ),
+diff --git a/pubspec.lock b/pubspec.lock
+index 464b279..2c7a108 100644
+--- a/pubspec.lock
++++ b/pubspec.lock
+@@ -50,7 +50,7 @@ packages:
+     source: hosted
+     version: "0.3.2"
+   archive:
+-    dependency: transitive
++    dependency: "direct main"
+     description:
+       name: archive
+       sha256: "0d58d1fa1fddf6588251ccf2819f3fb3b6d0452c1b2813ac7413a05592bfbefe"
+diff --git a/pubspec.yaml b/pubspec.yaml
+index bc65d2a..2982425 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -14,6 +14,9 @@ dependencies:
+   # SDK de Apacuana: fe de vida real (solo dev, APACUANA_LIVENESS=sdk) para la
+   # DEMO. Ver docs/features/invoicing.md. Aprobacion pendiente de Ezequiel.
+   apacuana_flutter: ^0.7.1
++  # Arma el .zip del .xlsx de los libros de compra y venta (sin dependencias
++  # nuevas: ya venia como transitiva). Aprobado por Pedro el 2026-12-19.
++  archive: ^4.5.2
+   # Llave del ingreso biometrico: P-256 en Secure Enclave / Keystore, atada a
+   # la biometria del sistema. Pin exacto: dependencia de un solo autor, revisada
+   # a mano (ver CLAUDE.md). Trae Package.swift en ios/.
+diff --git a/test/features/invoicing/domain/books_logic_test.dart b/test/features/invoicing/domain/books_logic_test.dart
+index c51a202..55805b2 100644
+--- a/test/features/invoicing/domain/books_logic_test.dart
++++ b/test/features/invoicing/domain/books_logic_test.dart
+@@ -1,3 +1,6 @@
++import 'dart:convert';
++
++import 'package:archive/archive.dart';
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:seniat/features/invoicing/domain/books_logic.dart';
+ import 'package:seniat/features/invoicing/domain/entities/book.dart';
+@@ -139,6 +142,91 @@ void main() {
+     });
+   });
+ 
++  group('bookXlsx', () {
++    String part(List<int> bytes, String name) {
++      final file = ZipDecoder().decodeBytes(bytes).findFile(name);
++      expect(file, isNotNull, reason: name);
++      return utf8.decode(file!.content);
++    }
++
++    test('es un .zip con las partes minimas de un libro de Excel', () {
++      final bytes = bookXlsx(salesOctober(), 'EMPRESA, C.A.');
++      final names = [for (final f in ZipDecoder().decodeBytes(bytes)) f.name];
++
++      expect(
++        names,
++        containsAll([
++          '[Content_Types].xml',
++          '_rels/.rels',
++          'xl/workbook.xml',
++          'xl/_rels/workbook.xml.rels',
++          'xl/styles.xml',
++          'xl/worksheets/sheet1.xml',
++        ]),
++      );
++      expect(
++        part(bytes, 'xl/workbook.xml'),
++        contains('name="Libro de Ventas"'),
++      );
++    });
++
++    test('titulo, encabezado, un asiento por fila y totales', () {
++      final sheet = part(
++        bookXlsx(salesOctober(), 'EMPRESA, C.A.'),
++        'xl/worksheets/sheet1.xml',
++      );
++
++      expect(sheet, contains('Libro de Ventas · 10/2026'));
++      expect(sheet, contains('EMPRESA, C.A.'));
++      expect(sheet, contains('V000000010'));
++      expect(sheet, contains('Comprobante de retención'));
++      expect(sheet, contains('IVA 16 % (BASE ADIC.)'));
++      // titulo, linea en blanco, encabezado, 5 asientos y totales.
++      expect(RegExp('<row r="').allMatches(sheet), hasLength(9));
++      expect(sheet, contains('Totales del período · 5 asientos'));
++      expect(sheet, contains('<pane ySplit="3"'));
++    });
++
++    test('los montos son numeros con punto decimal, no texto', () {
++      final book = salesOctober();
++      final sheet = part(
++        bookXlsx(book, 'T'),
++        'xl/worksheets/sheet1.xml',
++      );
++      final total = book.totals.of(BookAmountColumn.total);
++      final cents = (total.abs() % 100).toString().padLeft(2, '0');
++      final text = '${total.abs() ~/ 100}.$cents';
++
++      expect(sheet, contains('<v>${total < 0 ? '-' : ''}$text</v>'));
++      expect(
++        sheet,
++        isNot(contains('t="inlineStr"><is><t xml:space="preserve">$text')),
++      );
++    });
++
++    test('la nota de credito sale en negativo', () {
++      final sheet = part(
++        bookXlsx(salesOctober(), 'T'),
++        'xl/worksheets/sheet1.xml',
++      );
++
++      expect(RegExp(r'<v>-\d+\.\d{2}</v>').hasMatch(sheet), isTrue);
++    });
++
++    test('un texto con formula o con marcas XML no se rompe ni se ejecuta', () {
++      final sheet = part(
++        bookXlsx(
++          _book([_entry(name: '=1+1 <b> & "x"')]),
++          'T',
++        ),
++        'xl/worksheets/sheet1.xml',
++      );
++
++      expect(sheet, contains('=1+1 &lt;b&gt; &amp; &quot;x&quot;'));
++      expect(sheet, isNot(contains('<f>')));
++    });
++  });
++
+   group('bookCsv', () {
+     test('lleva BOM, titulo, encabezado, un asiento por fila y totales', () {
+       final csv = bookCsv(salesOctober(), 'EMPRESA, C.A.');
+diff --git a/test/features/invoicing/presentation/books_screen_test.dart b/test/features/invoicing/presentation/books_screen_test.dart
+index 0d39d2e..aa0b091 100644
+--- a/test/features/invoicing/presentation/books_screen_test.dart
++++ b/test/features/invoicing/presentation/books_screen_test.dart
+@@ -236,7 +236,9 @@ void main() {
+   });
+ 
+   group('exportar', () {
+-    testWidgets('Excel comparte el CSV con el nombre del mes', (tester) async {
++    testWidgets('Excel comparte el .xlsx con el nombre del mes', (
++      tester,
++    ) async {
+       await _pump(tester);
+       await _selectOctober(tester);
+ 
+@@ -245,9 +247,13 @@ void main() {
+ 
+       expect(_share.shared, hasLength(1));
+       final file = _share.shared.single;
+-      expect(file.fileName, 'libro-de-ventas-2026-10.csv');
+-      expect(file.mimeType, 'text/csv');
+-      expect(file.bytes.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
++      expect(file.fileName, 'libro-de-ventas-2026-10.xlsx');
++      expect(
++        file.mimeType,
++        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
++      );
++      // Un .xlsx es un .zip: empieza con «PK».
++      expect(file.bytes.sublist(0, 2), [0x50, 0x4B]);
+     });
+ 
+     testWidgets('PDF comparte el que arma el core para las compras', (
+-- 
+2.56.1.windows.1
+

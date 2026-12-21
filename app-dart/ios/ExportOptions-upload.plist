@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Opciones con las que `make upload-ipa-<flavor>` sube un archive a App Store
+     Connect. Es lo mismo que hace el Organizer con Distribute App > App Store
+     Connect > Upload: firma con el perfil de distribucion y sube con la cuenta
+     de Xcode. `flutter build ipa` no sirve para esto: su plist no trae
+     `destination` y solo exporta el IPA.
+
+     manageAppVersionAndBuildNumber en false porque el numero lo decide la
+     skill release: si Xcode lo cambiara, TestFlight mostraria otro build que
+     el del tag. El bundle id no va: sale del archive, asi que el mismo plist
+     sirve para todos los flavors. -->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>destination</key>
+	<string>upload</string>
+	<key>teamID</key>
+	<string>APKZU4DTY7</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+	<key>uploadSymbols</key>
+	<true/>
+</dict>
+</plist>

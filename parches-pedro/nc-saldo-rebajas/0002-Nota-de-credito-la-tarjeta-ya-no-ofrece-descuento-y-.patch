@@ -1,0 +1,55 @@
+From 885d963a0cf5202e0f1bef5df5f990cd02ec5188 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 09:57:40 -0400
+Subject: [PATCH 2/3] Nota de credito: la tarjeta ya no ofrece descuento y la
+ barra de saldo se ve sobre el fondo
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                                      | 2 +-
+ .../invoicing/presentation/widgets/correct_invoice_card.dart    | 2 +-
+ .../invoicing/presentation/widgets/credit_balance_bar.dart      | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7323aab..afe456a 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -618,7 +618,7 @@ al pie por tipo. La nota de crédito se muestra en negativo; la anulada, tachada
+ 
+ **Corregir la factura (07/12).** La sección «Emitir nota» del 30/11 pasó a ser la tarjeta
+ `CorrectInvoiceCard` («¿Hay que corregir esta factura?»): dos opciones, «Cobré de más» (nota de crédito:
+-devolución, descuento o un precio menor) y «Cobré de menos» (nota de débito: intereses, cargos o un precio
++devolución, anulación o un precio menor) y «Cobré de menos» (nota de débito: intereses, cargos o un precio
+ mayor). Van lado a lado y se apilan con texto grande (> 1,3) o menos de 260 px. No sale en una factura
+ anulada ni en documentos recibidos. **No hay límite de notas por tipo** (decisión del 07/12/2026): la ley
+ permite emitir las que hagan falta, y el core dejó de rechazar la segunda; la de crédito sigue topada por
+diff --git a/lib/features/invoicing/presentation/widgets/correct_invoice_card.dart b/lib/features/invoicing/presentation/widgets/correct_invoice_card.dart
+index 2589b09..6ee476b 100644
+--- a/lib/features/invoicing/presentation/widgets/correct_invoice_card.dart
++++ b/lib/features/invoicing/presentation/widgets/correct_invoice_card.dart
+@@ -36,7 +36,7 @@ class CorrectInvoiceCard extends StatelessWidget {
+         fill: fill,
+         icon: LucideIcons.fileMinus,
+         title: 'Cobré de más',
+-        description: 'Devolución, descuento o un precio menor.',
++        description: 'Devolución, anulación o un precio menor.',
+         noteType: 'Nota de crédito',
+         onTap: onCreditNote,
+       ),
+diff --git a/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart b/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+index 86a152f..01d452e 100644
+--- a/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
++++ b/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+@@ -79,7 +79,7 @@ class CreditBalanceBar extends StatelessWidget {
+                   if (left > 0)
+                     Expanded(
+                       flex: left,
+-                      child: const ColoredBox(color: AppColors.neutral100),
++                      child: const ColoredBox(color: AppColors.neutral200),
+                     ),
+                 ],
+               ),
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,98 @@
+{
+  "id": "4cb08de2-0a74-4db2-b5e8-73e1812d9734",
+  "tipo": "FACTURA",
+  "tipoEtiqueta": "Factura",
+  "numero": "000040",
+  "numeroControl": "00000040",
+  "leyendaControl": "Nº de Control 00000040",
+  "estado": "EMITIDO",
+  "fechaEmision": "2026-10-30T07:31:00-04:00",
+  "lugarEmision": "Caracas",
+  "emisor": {
+    "rif": "V-12345678-9",
+    "nombre": "MARIANA ALEJANDRA SALAS ROJAS",
+    "domicilio": "AV. FRANCISCO DE MIRANDA, EDIF. TORRE DEMO, PISO 5, OFICINA 5-A, LOS PALOS GRANDES, CHACAO, MIRANDA",
+    "correo": "mariana@example.test",
+    "telefono": "(0414) 555-0000",
+    "especial": null
+  },
+  "receptor": {
+    "rif": "J-30456789-1",
+    "nombre": "COMERCIAL LOS ANDES C.A.",
+    "domicilio": "AV. LAS AMÉRICAS, CC LAS TAPIAS, LOCAL 4, MÉRIDA, MÉRIDA",
+    "correo": "facturacion@comerciallosandes.example.test",
+    "telefono": "(0274) 555-9215",
+    "especial": false
+  },
+  "items": [
+    {
+      "linea": 1,
+      "descripcion": "Diseño de identidad visual",
+      "cantidad": 1,
+      "precio": 96500,
+      "alicuota": "G",
+      "alicuotaEtiqueta": "16 % (general)",
+      "monto": 96500
+    },
+    {
+      "linea": 2,
+      "descripcion": "Taller de capacitación en diseño de producto (exento)",
+      "cantidad": 2,
+      "precio": 15000,
+      "alicuota": "E",
+      "alicuotaEtiqueta": "Exento (E)",
+      "monto": 30000
+    }
+  ],
+  "preciosIncluyenIva": false,
+  "formaPago": "BOLIVARES",
+  "medioPago": "Pago móvil",
+  "condicionPago": "CONTADO",
+  "diasCredito": null,
+  "banco": "Banesco",
+  "tasaBcv": 650,
+  "equivalenteDivisas": 218.37,
+  "vigenciaDias": null,
+  "venceEl": null,
+  "totales": {
+    "baseGeneral": 96500,
+    "baseReducida": 0,
+    "montoExento": 30000,
+    "ivaGeneral": 15440,
+    "ivaReducida": 0,
+    "ivaTotal": 15440,
+    "subtotal": 126500,
+    "total": 141940,
+    "igtf": 0,
+    "totalPagar": 141940
+  },
+  "referencia": null,
+  "motivo": null,
+  "proformaId": "bac6a003-ff8e-4d43-b7c1-5c809cfffc87",
+  "facturaId": null,
+  "firma": {
+    "certificado": "FE-2026-9C41D7E2",
+    "firmante": "MARIANA ALEJANDRA SALAS ROJAS",
+    "metodo": "PIN",
+    "fecha": "2026-10-30T07:31:00-04:00"
+  },
+  "huella": "3489CCC49F7C9A40738A5E279CB318ABAFA16CA1D6FA6638AA5B331A213A4BA4",
+  "qrUrl": "https://declaraciones.seniat.gob.ve/verificar-factura?control=00000040&rif=V-12345678-9",
+  "acuse": {
+    "id": "AC-2026-000000042",
+    "estado": "ACEPTADO",
+    "fechaRecepcion": "2026-10-30T07:31:00-04:00",
+    "huellaDocumento": "3489CCC49F7C9A40738A5E279CB318ABAFA16CA1D6FA6638AA5B331A213A4BA4"
+  },
+  "rangoControl": {
+    "desde": "00-00000001",
+    "hasta": "00-00100000",
+    "generadoEn": "2026-10-30T07:31:00-04:00"
+  },
+  "leyendas": [
+    "Este pago estará sujeto al cobro adicional del 3% del Impuesto a las Grandes Transacciones Financieras (IGTF)...",
+    "Documento que se emite de acuerdo a lo establecido en la Providencia Administrativa SNAT/2026/00093 publicada en la G.O. N° 43.484 del 21/10/2026",
+    "Números de control desde 00-00000001 hasta 00-00100000"
+  ],
+  "fechaAsignacionControl": "2026-10-30T07:31:00-04:00"
+}

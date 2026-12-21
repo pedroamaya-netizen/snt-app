@@ -1,0 +1,113 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CADisableMinimumFrameDurationOnPhone</key>
+	<true/>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<!-- Sin CFBundleLocalizations a proposito: la app NO se declara en espanol
+	     ante iOS. El SDK BCS elige la camara frontal por su nombre traducido
+	     ("Front Camera"); declarada en espanol, en un telefono en espanol la
+	     camara se llama "Camara frontal" y la app se cae al abrir la prueba de
+	     vida. El espanol de las pantallas lo fija Flutter (bootstrap.dart).
+	     Lo cuida test/core/device/bcs_ios_localization_test.dart. -->
+	<!-- DISPLAY_NAME lo define cada build configuration <Mode>-<flavor>. Ver
+	     tool/ios_flavors.rb: es la fuente de verdad de los flavors de iOS. -->
+	<key>CFBundleDisplayName</key>
+	<string>$(DISPLAY_NAME)</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>SeniatApp</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$(FLUTTER_BUILD_NAME)</string>
+	<key>CFBundleSignature</key>
+	<string>????</string>
+	<key>CFBundleVersion</key>
+	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<!-- Descripciones de uso del onboarding. En iOS estas claves NO son
+	     opcionales: pedir un permiso sin su descripcion no lo deniega, CRASHEA la
+	     app en el momento de pedirlo. El texto lo lee el usuario en el dialogo del
+	     sistema, asi que va en espanol y con acentos. -->
+	<key>NSCameraUsageDescription</key>
+	<string>SeniatApp usa la cámara para la prueba de vida con SAIME, la copia de tu cédula y tu fotografía facial.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>SeniatApp usa el micrófono durante la prueba de vida con SAIME.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>SeniatApp accede a tus fotos solo para que puedas adjuntar la copia de tu cédula desde la galería.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>SeniatApp usa Face ID para que puedas entrar a tu cuenta sin escribir la contraseña.</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<!-- App Transport Security: intencionalmente NO hay clave NSAppTransportSecurity.
+	     Sin NSAllowsArbitraryLoads ni excepciones por dominio, ATS queda con el default
+	     estricto de Apple (solo https con TLS moderno). No agregar excepciones "para
+	     probar rapido": el equivalente en Android es usesCleartextTraffic=false y
+	     AppConfig.validate() ya rechaza cualquier API_BASE_URL que no sea https. -->
+
+	<!-- remote-notification: deja que un push silencioso (content-available)
+	     despierte la app en segundo plano, por ejemplo para actualizar el
+	     contador de la campana. No habilita ninguna otra ejecucion de fondo. -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>remote-notification</string>
+	</array>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneClassName</key>
+					<string>UIWindowScene</string>
+					<key>UISceneConfigurationName</key>
+					<string>flutter</string>
+					<key>UISceneDelegateClassName</key>
+					<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+					<key>UISceneStoryboardFile</key>
+					<string>Main</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
+	<key>FIREBASE_ANALYTICS_COLLECTION_ENABLED</key>
+	<false/>
+	<key>FirebaseAutomaticScreenReportingEnabled</key>
+	<false/>
+	<key>GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS</key>
+	<false/>
+	<key>GOOGLE_ANALYTICS_IDFV_COLLECTION_ENABLED</key>
+	<false/>
+	<key>UIApplicationSupportsIndirectInputEvents</key>
+	<true/>
+	<key>UIUserInterfaceStyle</key>
+	<string>Light</string>
+	<key>UILaunchStoryboardName</key>
+	<string>LaunchScreen</string>
+	<key>UIMainStoryboardFile</key>
+	<string>Main</string>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+</dict>
+</plist>

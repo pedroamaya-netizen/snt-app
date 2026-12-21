@@ -1,0 +1,1 @@
+{"type":"about:blank","title":"Regla de facturación no cumplida","status":422,"detail":"El RIF \"J123\" no tiene un formato válido.","instance":"/api/v1/contribuyentes/J123","codigo":"RIF_INVALIDO"}

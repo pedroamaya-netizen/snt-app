@@ -1,0 +1,233 @@
+From cde8215e0a6c9f9491d964bdc3f42848d24f7973 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 15:57:19 -0400
+Subject: [PATCH] =?UTF-8?q?Servicios:=20entradas=20directas=20a=20Despacho?=
+ =?UTF-8?q?s,=20Retenciones,=20Libros=20y=20Cat=C3=A1logo?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+La pestaña Servicios de la persona trae el grupo «Facturación electrónica» del prototipo V2: Órdenes y guías de despacho, Comprobantes de retención (solo el agente de retención), Libros de compra y venta y Mi catálogo. Antes solo se llegaba por el hub de Facturas.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ lib/core/router/app_router.dart               | 16 ++++++
+ .../presentation/screens/services_screen.dart | 56 +++++++++++++++++++
+ .../presentation/services_screen_test.dart    | 52 +++++++++++++++++
+ 3 files changed, 124 insertions(+)
+
+diff --git a/lib/core/router/app_router.dart b/lib/core/router/app_router.dart
+index f31467b..f0f634c 100644
+--- a/lib/core/router/app_router.dart
++++ b/lib/core/router/app_router.dart
+@@ -62,6 +62,7 @@ import 'package:seniat/features/home/presentation/widgets/home_shell.dart';
+ import 'package:seniat/features/home/presentation/widgets/profile_switch_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/certificate_request_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/invoicing_http_provider.dart';
++import 'package:seniat/features/invoicing/presentation/invoicing_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/liveness/face_liveness_provider.dart';
+ import 'package:seniat/features/invoicing/presentation/liveness/registry_liveness_flow.dart';
+ import 'package:seniat/features/invoicing/presentation/screens/certificate_request_screen.dart';
+@@ -548,6 +549,17 @@ GoRouter goRouter(Ref ref) {
+                     return switch (ref.watch(activeProfileProvider)) {
+                       PersonalProfile() => ServicesScreen(
+                         actions: actions,
++                        // Solo el agente de retención tiene estados de
++                        // retención: a las demás cuentas el core las rechaza.
++                        showWithholdings:
++                            AppConfig.invoicingEnabled &&
++                            (ref
++                                    .watch(invoicingHomeProvider)
++                                    .asData
++                                    ?.value
++                                    .withholding
++                                    .isNotEmpty ??
++                                false),
+                         onDestination: (destination) =>
+                             _openServicesDestination(context, destination),
+                       ),
+@@ -793,6 +805,10 @@ void _openServicesDestination(
+     ServicesDestination.portfolio => Routes.homePortfolio,
+     ServicesDestination.assistant => SupportRoutes.assistant,
+     ServicesDestination.invoicing => Routes.invoices,
++    ServicesDestination.dispatches => InvoicingRoutes.dispatches,
++    ServicesDestination.withholdings => InvoicingRoutes.withholdingBatch,
++    ServicesDestination.books => InvoicingRoutes.books,
++    ServicesDestination.catalog => InvoicingRoutes.catalog,
+   });
+ }
+ 
+diff --git a/lib/features/home/presentation/screens/services_screen.dart b/lib/features/home/presentation/screens/services_screen.dart
+index 442e699..5b1cc88 100644
+--- a/lib/features/home/presentation/screens/services_screen.dart
++++ b/lib/features/home/presentation/screens/services_screen.dart
+@@ -23,6 +23,19 @@ enum ServicesDestination {
+   /// Facturacion electronica (inicio del modulo). Solo con
+   /// `AppConfig.invoicingEnabled`.
+   invoicing,
++
++  /// Ordenes de entrega y guias de despacho. Solo con `invoicingEnabled`.
++  dispatches,
++
++  /// Comprobantes de retencion del IVA. Solo con `invoicingEnabled` y para
++  /// el agente de retencion (`showWithholdings`).
++  withholdings,
++
++  /// Libros de compra y venta del IVA. Solo con `invoicingEnabled`.
++  books,
++
++  /// Catalogo de productos y combos. Solo con `invoicingEnabled`.
++  catalog,
+ }
+ 
+ /// Raiz de la pestaña Servicios de la persona: el `servicios` del diseño del
+@@ -39,6 +52,7 @@ class ServicesScreen extends StatelessWidget {
+     required this.onDestination,
+     super.key,
+     this.invoicingEnabled = AppConfig.invoicingEnabled,
++    this.showWithholdings = false,
+   });
+ 
+   /// Campana y avatar del encabezado.
+@@ -51,6 +65,11 @@ class ServicesScreen extends StatelessWidget {
+   /// interruptor `FACTURACION`). Inyectable para las pruebas.
+   final bool invoicingEnabled;
+ 
++  /// Si se ve «Comprobantes de retención»: solo lo es el agente de retención
++  /// (el core responde que no a las demás cuentas), así que quien llama lo
++  /// decide con el inicio de facturación.
++  final bool showWithholdings;
++
+   /// Si se ve "Ayuda y comunicación" (el asesor tributario).
+   ///
+   /// Apagada desde el 2026-11-17, como `ASESOR` en el diseño. Para volver a
+@@ -94,6 +113,41 @@ class ServicesScreen extends StatelessWidget {
+     ],
+   );
+ 
++  /// «Facturación electrónica»: los módulos que viven en el hub de Facturas,
++  /// a un toque desde Servicios (como el `servicios` del prototipo V2).
++  static ServicesMenuSection<ServicesDestination> _electronicInvoicing({
++    required bool withholdings,
++  }) => (
++    title: 'Facturación electrónica',
++    rows: [
++      (
++        icon: LucideIcons.navigation,
++        title: 'Órdenes y guías de despacho',
++        description: 'Órdenes de entrega y guías',
++        destination: ServicesDestination.dispatches,
++      ),
++      if (withholdings)
++        (
++          icon: LucideIcons.receipt,
++          title: 'Comprobantes de retención',
++          description: 'IVA · emitidos y por emitir',
++          destination: ServicesDestination.withholdings,
++        ),
++      (
++        icon: LucideIcons.bookOpen,
++        title: 'Libros de compra y venta',
++        description: 'Art. 70-78 del Reglamento del IVA',
++        destination: ServicesDestination.books,
++      ),
++      (
++        icon: LucideIcons.store,
++        title: 'Mi catálogo',
++        description: 'Productos y combos con su alícuota',
++        destination: ServicesDestination.catalog,
++      ),
++    ],
++  );
++
+   static const _beforeDocuments = <ServicesMenuSection<ServicesDestination>>[
+     (
+       title: 'Mi RIF y pagos',
+@@ -135,6 +189,8 @@ class ServicesScreen extends StatelessWidget {
+       sections: [
+         ..._beforeDocuments,
+         _documents(invoicing: invoicingEnabled),
++        if (invoicingEnabled)
++          _electronicInvoicing(withholdings: showWithholdings),
+         ..._afterDocuments,
+       ],
+       actions: actions,
+diff --git a/test/features/home/presentation/services_screen_test.dart b/test/features/home/presentation/services_screen_test.dart
+index b113e9b..2d51318 100644
+--- a/test/features/home/presentation/services_screen_test.dart
++++ b/test/features/home/presentation/services_screen_test.dart
+@@ -113,6 +113,7 @@ void main() {
+   Future<List<ServicesDestination>> pumpInvoicing(
+     WidgetTester tester, {
+     required bool enabled,
++    bool showWithholdings = false,
+   }) async {
+     final opened = <ServicesDestination>[];
+     await tester.pumpWidget(
+@@ -122,6 +123,7 @@ void main() {
+           actions: const [],
+           onDestination: opened.add,
+           invoicingEnabled: enabled,
++          showWithholdings: showWithholdings,
+         ),
+       ),
+     );
+@@ -161,5 +163,55 @@ void main() {
+     expect(find.text('Facturas'), findsNothing);
+     expect(find.text('Verificar una factura'), findsNothing);
+     expect(find.text('Emitidas, recibidas y borradores'), findsNothing);
++    expect(find.text('Facturación electrónica'), findsNothing);
++    expect(find.text('Libros de compra y venta'), findsNothing);
++  });
++
++  testWidgets('con FACTURACION: Facturación electrónica trae Despachos, '
++      'Libros y Catálogo, y cada fila abre su destino', (tester) async {
++    tester.view
++      ..physicalSize = const Size(390, 2400)
++      ..devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    final opened = await pumpInvoicing(tester, enabled: true);
++    await tester.pumpAndSettle();
++
++    expect(find.text('Facturación electrónica'), findsOneWidget);
++    for (final title in [
++      'Órdenes y guías de despacho',
++      'Libros de compra y venta',
++      'Mi catálogo',
++    ]) {
++      expect(find.text(title), findsOneWidget, reason: title);
++      await tester.ensureVisible(find.text(title));
++      await tester.tap(find.text(title));
++    }
++    expect(opened, [
++      ServicesDestination.dispatches,
++      ServicesDestination.books,
++      ServicesDestination.catalog,
++    ]);
++    // Sin agente de retención no hay fila de retenciones.
++    expect(find.text('Comprobantes de retención'), findsNothing);
++  });
++
++  testWidgets('el agente de retención ve Comprobantes de retención', (
++    tester,
++  ) async {
++    tester.view
++      ..physicalSize = const Size(390, 2400)
++      ..devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    final opened = await pumpInvoicing(
++      tester,
++      enabled: true,
++      showWithholdings: true,
++    );
++    await tester.pumpAndSettle();
++
++    expect(find.text('Comprobantes de retención'), findsOneWidget);
++    await tester.ensureVisible(find.text('Comprobantes de retención'));
++    await tester.tap(find.text('Comprobantes de retención'));
++    expect(opened, [ServicesDestination.withholdings]);
+   });
+ }
+-- 
+2.56.1.windows.1
+

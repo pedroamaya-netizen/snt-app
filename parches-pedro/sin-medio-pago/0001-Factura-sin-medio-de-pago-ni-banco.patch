@@ -1,0 +1,633 @@
+From 929e072fdbf561f32d6b19ecd3d86c848b8f3e29 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 10:12:29 -0400
+Subject: [PATCH] Factura sin medio de pago ni banco
+
+Medio de pago y banco no forman parte del producto: se quitan del modelo de la
+solicitud y del documento, del detalle, de las notas y del JSON que viaja al core.
+Se conservan forma de pago, condicion, dias de credito, monto en divisas e IGTF.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    | 22 ++++-----
+ .../data/dtos/fiscal_document_dto.dart        |  2 -
+ .../domain/document_detail_logic.dart         |  2 -
+ .../domain/entities/fiscal_document.dart      | 12 -----
+ .../domain/entities/invoice_draft.dart        | 25 ----------
+ .../invoicing/domain/invoice_draft_logic.dart | 23 ---------
+ lib/features/invoicing/domain/note_logic.dart |  1 -
+ .../screens/quick_charge_screen.dart          |  2 +-
+ .../widgets/option_select_field.dart          |  4 +-
+ ...fiscal_documents_repository_impl_test.dart |  4 --
+ .../domain/invoice_draft_logic_test.dart      | 48 +++++--------------
+ .../invoicing/domain/note_logic_test.dart     |  3 --
+ .../invoicing/domain/note_qr_test.dart        |  1 -
+ .../document_draft_notifier_test.dart         |  2 -
+ .../document_wizard_catalog_test.dart         |  1 -
+ .../presentation/document_wizard_test.dart    | 11 ++---
+ .../presentation/note_qr_notifier_test.dart   |  1 -
+ .../quick_charge_screen_test.dart             |  5 +-
+ test/support/document_detail_fixtures.dart    |  3 --
+ 19 files changed, 30 insertions(+), 142 deletions(-)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..6240412 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -1086,8 +1086,7 @@ delgados. No navega: recibe `onBack`, `onDocument`, `onCertificate` y `onHome`.
+   teléfono, sin RIF), `receptor` (rif sin guiones, nombre, `especial` y, solo persona jurídica,
+   `domicilio`; ver «Domicilio del cliente jurídico (08-dic-2026)»),
+   `lugarEmision`, `items` (`precio` = centavos / 100, `alicuota` G|R|A|E), `preciosIncluyenIva: false`,
+-  `formaPago` (`BOLIVARES|DIVISAS`), `medioPago` y `banco` (opcionales: desde el 30/11 la app no los
+-  manda), `condicionPago`
++  `formaPago` (`BOLIVARES|DIVISAS`), `condicionPago`
+   (`CONTADO|CREDITO`), `diasCredito` (solo a crédito), `tasaBcv` y `vigenciaDias`. Responde 201 con la
+   proforma. Crearla no pide la clave de firma. Lo arma `ProformaRequest.toJson`.
+ - `POST /api/invoicing/proformas/{id}/conversion` con `Idempotency-Key` y `{"pin": "<clave>"}`: 201 con la
+@@ -1106,16 +1105,13 @@ por proforma, la misma biometría y mapeo de errores).
+ **Pago en la misma página (30/11).** A pedido del usuario, la factura y la proforma ya no tienen paso de
+ pago: debajo de los ítems van **Forma de pago** Bolívares | Divisas y **Condición de pago** Contado |
+ Crédito en segmentados, el plazo a crédito y, en la proforma, la validez (`PaymentTermsFields`, compartido
+-con «Facturar con QR»). **Sin medio de pago ni banco**: `ProformaRequest.method` es opcional y no viaja; el
+-core pone el primero de la forma (`FormaPago.medioPorDefecto`: «Transferencia bancaria» o «Transferencia
+-en divisas») y no exige banco. El IVA de cada ítem es un segmentado **31 % | 16 % | 8 % | Exento**
++con «Facturar con QR»). **Sin medio de pago ni banco** (no forman parte del producto, 19/12): la
++solicitud ya no tiene esos campos y no viajan `medioPago` ni `banco`; el core pone su medio por defecto. El IVA de cada ítem es un segmentado **31 % | 16 % | 8 % | Exento**
+ (`VatRate.pickerRates`), ya no la lista «Alícuota del IVA». Divisas sin tasa BCV del día se puede tocar,
+ pero dice «elige bolívares para seguir» y no deja continuar. El diseño de Vercel todavía muestra 16 / 8 /
+ Exento y el paso de pago aparte.
+ 
+-**Reglas** (`invoice_draft_logic.dart`, las mismas de la web): medios por forma de pago (el core rechaza
+-otros con `MEDIO_PAGO_INVALIDO`), banco obligatorio con «Transferencia bancaria», «Pago móvil», «Punto de
+-venta» y «Transferencia en divisas» (`needsBank`), crédito a 15/30/45/60 días, vigencia 7/15/30/60 (15 por
++**Reglas** (`invoice_draft_logic.dart`, las mismas de la web): crédito a 15/30/45/60 días, vigencia 7/15/30/60 (15 por
+ defecto), IGTF 3 % con redondeo half-up solo en divisas.
+ 
+ **Tasa BCV del día (24-nov-2026).** Ya no hay tasa fija. `DocumentDraftNotifier.build` pide, junto al módulo
+@@ -1486,8 +1482,7 @@ facturación».
+   8 % / Exento.
+ - Desde el 30/11, «Forma de pago» Bolívares | Divisas y «Condición de pago» Contado | Crédito (con el
+   plazo), los mismos `PaymentTermsFields` del asistente, sin medio ni banco. El resultado dice «Pago:
+-  Bolívares» o «Divisas». Antes era el `MEDIOS` del prototipo (Punto de venta, Pago móvil, Efectivo,
+-  Transferencia, Divisas) y siempre de contado.
++  Bolívares» o «Divisas». Antes era una lista de medios del prototipo y siempre de contado.
+ - Sin certificado activo, los mismos textos bloqueantes del asistente (`certificateGateTexts`).
+ 
+ **Asistente, paso 1 (28/11).** Abre siempre con la letra y los dígitos: se quitó la pantalla intermedia del
+@@ -1505,8 +1500,9 @@ busca ese RIF. Igual en «Facturar con QR» (`QuickChargeScreen`).
+ 
+ - Un RIF leído que no se encuentra, es el propio o está mal formado se muestra en la vista de escribir
+   el RIF (campo con su error o el bloque del nombre), no en el bloque de escaneo, para poder corregirlo.
+-- Ya no se pide medio de pago ni banco (30/11). El `BANCO_REQUERIDO` que se anotaba aquí no existe en el
+-  core actual (`develop`): el medio por defecto se acepta sin banco.
++- La factura no pide ni muestra medio de pago ni banco (ni en el paso de pago, ni en el resumen, el detalle,
++  el PDF o las notas): no forman parte del producto. «Pagar por internet» del estado de cuenta y su lista de
++  bancos es el pago de impuestos y no cambia.
+ - Lugar de emisión fijo en `Caracas` y condición `Contado`; el asistente permite cambiarlos.
+ - Los ítems no tienen tarjeta de resumen propia del prototipo: se usa `DocumentSummaryCard`.
+ - El prototipo trae también la firma del portal web, la identificación y el certificado web; solo el QR
+@@ -1517,7 +1513,7 @@ busca ese RIF. Igual en «Facturar con QR» (`QuickChargeScreen`).
+   claro con el visor está en el asistente.
+ 
+ **Tests.** `qr_reader_screen_test.dart` (cliente → `onClient`, rechazo, `clientOnly`, «Escribir el RIF»),
+-`quick_charge_screen_test.dart` (búsqueda, propio, 404, reintento, RIF escrito, certificado, banco,
++`quick_charge_screen_test.dart` (búsqueda, propio, 404, reintento, RIF escrito, certificado,
+ divisas, crear una vez y convertir, resultado y grupo `responsive`), `document_wizard_test.dart` (grupo
+ «paso 1, escaneo del cliente» y `responsive`) y `invoicing_routes_test.dart` (el lector lleva el código
+ a `/facturas/cobrar`, `modo=cliente` devuelve el RIF y rechaza el certificado). 
+diff --git a/lib/features/invoicing/data/dtos/fiscal_document_dto.dart b/lib/features/invoicing/data/dtos/fiscal_document_dto.dart
+index 289073a..6572c46 100644
+--- a/lib/features/invoicing/data/dtos/fiscal_document_dto.dart
++++ b/lib/features/invoicing/data/dtos/fiscal_document_dto.dart
+@@ -187,10 +187,8 @@ class FiscalDocumentDto {
+       ],
+       pricesIncludeVat: j['preciosIncluyenIva'] == true,
+       paymentForm: _stringOrNull(j['formaPago']),
+-      paymentMethod: _stringOrNull(j['medioPago']),
+       paymentCondition: _stringOrNull(j['condicionPago']),
+       creditDays: (j['diasCredito'] as num?)?.toInt(),
+-      bank: _stringOrNull(j['banco']),
+       bcvRate: (j['tasaBcv'] as num?)?.toDouble(),
+       foreignEquivalentCents: _centsOrNull(j['equivalenteDivisas']),
+       foreignPaidCents: _centsOrNull(j['montoDivisas']),
+diff --git a/lib/features/invoicing/domain/document_detail_logic.dart b/lib/features/invoicing/domain/document_detail_logic.dart
+index 9f58b74..1ff433a 100644
+--- a/lib/features/invoicing/domain/document_detail_logic.dart
++++ b/lib/features/invoicing/domain/document_detail_logic.dart
+@@ -74,8 +74,6 @@ List<(String, String)> documentConditionFacts(FiscalDocument d) => [
+     ),
+   if (creditDueDate(d) case final due?) ('Vence el', formatShortDate(due)),
+   if (d.paymentForm != null) ('Forma de pago', paymentFormText(d)),
+-  if (d.paymentMethod != null) ('Medio de pago', d.paymentMethod!),
+-  if (d.bank != null) ('Banco', d.bank!),
+   if (d.bcvRate != null)
+     (
+       'Tasa BCV',
+diff --git a/lib/features/invoicing/domain/entities/fiscal_document.dart b/lib/features/invoicing/domain/entities/fiscal_document.dart
+index f63440f..845aacd 100644
+--- a/lib/features/invoicing/domain/entities/fiscal_document.dart
++++ b/lib/features/invoicing/domain/entities/fiscal_document.dart
+@@ -506,10 +506,8 @@ class FiscalDocument {
+     this.controlLegend,
+     this.place,
+     this.paymentForm,
+-    this.paymentMethod,
+     this.paymentCondition,
+     this.creditDays,
+-    this.bank,
+     this.bcvRate,
+     this.foreignEquivalentCents,
+     this.foreignPaidCents,
+@@ -577,18 +575,12 @@ class FiscalDocument {
+   /// Forma de pago (`BOLIVARES`, `DIVISAS`...).
+   final String? paymentForm;
+ 
+-  /// Medio de pago: «Pago móvil».
+-  final String? paymentMethod;
+-
+   /// Condicion de pago (`CONTADO`, `CREDITO`).
+   final String? paymentCondition;
+ 
+   /// Dias de credito, si la condicion es a credito.
+   final int? creditDays;
+ 
+-  /// Banco del pago.
+-  final String? bank;
+-
+   /// Tasa BCV usada para el equivalente en divisas.
+   final double? bcvRate;
+ 
+@@ -698,10 +690,8 @@ class FiscalDocument {
+         other.receiver == receiver &&
+         other.pricesIncludeVat == pricesIncludeVat &&
+         other.paymentForm == paymentForm &&
+-        other.paymentMethod == paymentMethod &&
+         other.paymentCondition == paymentCondition &&
+         other.creditDays == creditDays &&
+-        other.bank == bank &&
+         other.bcvRate == bcvRate &&
+         other.foreignEquivalentCents == foreignEquivalentCents &&
+         other.foreignPaidCents == foreignPaidCents &&
+@@ -743,10 +733,8 @@ class FiscalDocument {
+     Object.hashAll(lines),
+     pricesIncludeVat,
+     paymentForm,
+-    paymentMethod,
+     paymentCondition,
+     creditDays,
+-    bank,
+     bcvRate,
+     foreignEquivalentCents,
+     foreignPaidCents,
+diff --git a/lib/features/invoicing/domain/entities/invoice_draft.dart b/lib/features/invoicing/domain/entities/invoice_draft.dart
+index 3ad5895..c85cbc4 100644
+--- a/lib/features/invoicing/domain/entities/invoice_draft.dart
++++ b/lib/features/invoicing/domain/entities/invoice_draft.dart
+@@ -20,19 +20,6 @@ enum PaymentForm {
+   /// Codigo que usa el facturador.
+   final String code;
+ 
+-  /// Los medios de pago que acepta el core para esta forma, tal cual: otro
+-  /// texto se rechaza con 422 `MEDIO_PAGO_INVALIDO`.
+-  List<String> get methods => switch (this) {
+-    bolivares => const [
+-      'Transferencia bancaria',
+-      'Pago móvil',
+-      'Punto de venta',
+-      'Efectivo',
+-    ],
+-    foreign => const ['Transferencia en divisas', 'Efectivo en divisas'],
+-    mixed => [...bolivares.methods, ...foreign.methods],
+-  };
+-
+   /// Si se cobra IGTF y, por eso, hace falta la tasa BCV del dia.
+   bool get needsRate => this != bolivares;
+ }
+@@ -133,8 +120,6 @@ class ProformaRequest {
+     required this.items,
+     required this.form,
+     required this.condition,
+-    this.method,
+-    this.bank,
+     this.creditDays,
+     this.validityDays,
+     this.bcvRate,
+@@ -159,14 +144,6 @@ class ProformaRequest {
+   /// Forma de pago.
+   final PaymentForm form;
+ 
+-  /// Medio de pago, uno de `form.methods`, o `null`: desde el 30/11 la
+-  /// factura solo elige Bolivares o Divisas y el core pone el medio por
+-  /// defecto de la forma (`FormaPago.medioPorDefecto`).
+-  final String? method;
+-
+-  /// Banco, solo para los medios que lo piden.
+-  final String? bank;
+-
+   /// Condicion de pago.
+   final PaymentCondition condition;
+ 
+@@ -252,8 +229,6 @@ class ProformaRequest {
+     ],
+     'preciosIncluyenIva': false,
+     'formaPago': form.code,
+-    'medioPago': ?method,
+-    'banco': ?bank,
+     'condicionPago': condition.code,
+     if (condition == PaymentCondition.credit) 'diasCredito': ?creditDays,
+     'tasaBcv': ?bcvRate,
+diff --git a/lib/features/invoicing/domain/invoice_draft_logic.dart b/lib/features/invoicing/domain/invoice_draft_logic.dart
+index bf22b14..ecfb157 100644
+--- a/lib/features/invoicing/domain/invoice_draft_logic.dart
++++ b/lib/features/invoicing/domain/invoice_draft_logic.dart
+@@ -34,18 +34,6 @@ String formatExchangeRate(double rate) {
+ /// El lugar de emision que se propone.
+ const defaultPlace = 'Caracas';
+ 
+-/// Los bancos de la lista de la web (`BANKS`).
+-const banks = [
+-  'Banco de Venezuela',
+-  'Banesco',
+-  'Banco Mercantil',
+-  'BBVA Provincial',
+-  'Banco Nacional de Crédito',
+-  'Bancamiga',
+-  'Banco del Tesoro',
+-  'Banco Exterior',
+-];
+-
+ /// Los plazos de credito que acepta el core, en dias.
+ const creditTerms = [15, 30, 45, 60];
+ 
+@@ -58,15 +46,6 @@ const validities = [7, 15, 30, 60];
+ /// Vigencia que se propone.
+ const defaultValidityDays = 15;
+ 
+-/// Si el core exige el banco para [method]: todos menos `Efectivo` y
+-/// `Efectivo en divisas` (`BANCO_REQUERIDO`).
+-bool needsBank(String method) => const {
+-  'Transferencia bancaria',
+-  'Pago móvil',
+-  'Punto de venta',
+-  'Transferencia en divisas',
+-}.contains(method);
+-
+ /// El IGTF: 3 % con redondeo half-up. En divisas, de [totalCents]; en el
+ /// pago mixto, solo de la parte en divisas ya en bolivares
+ /// ([foreignBolivarCents], ver [bolivarCentsOfUsd]); en bolivares, cero.
+@@ -235,10 +214,8 @@ FiscalDocument draftDocument(
+     ],
+     pricesIncludeVat: false,
+     paymentForm: request.form.code,
+-    paymentMethod: request.method,
+     paymentCondition: request.condition.code,
+     creditDays: request.creditDays,
+-    bank: request.bank,
+     bcvRate: request.bcvRate,
+     foreignEquivalentCents: foreign && request.bcvRate != null
+         ? foreignEquivalentOf(totals.total + igtf, request.bcvRate!)
+diff --git a/lib/features/invoicing/domain/note_logic.dart b/lib/features/invoicing/domain/note_logic.dart
+index dc1ac0a..8462994 100644
+--- a/lib/features/invoicing/domain/note_logic.dart
++++ b/lib/features/invoicing/domain/note_logic.dart
+@@ -200,7 +200,6 @@ FiscalDocument noteDraftDocument({
+     ],
+     pricesIncludeVat: false,
+     paymentForm: PaymentForm.bolivares.code,
+-    paymentMethod: PaymentForm.bolivares.methods.first,
+     paymentCondition: PaymentCondition.cash.code,
+     bcvRate: invoice.bcvRate,
+     reason: reason,
+diff --git a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+index 8c4c99a..24edc98 100644
+--- a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
++++ b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+@@ -54,7 +54,7 @@ enum _Phase { typing, looking, problem, manual, form, review, done }
+ ///
+ /// Recibe el RIF del cliente que leyo el lector ([rif]) o, sin el, pide
+ /// escribirlo. Busca al cliente en el registro (si el SENIAT no lo conoce,
+-/// se escribe su nombre), pide los items y el medio de pago, muestra la
++/// se escribe su nombre), pide los items y la forma de pago, muestra la
+ /// revision y firma con [SignSheet]: el core crea la proforma y la convierte,
+ /// con el mismo `DocumentDraftNotifier` (`proforma: false`) del asistente.
+ ///
+diff --git a/lib/features/invoicing/presentation/widgets/option_select_field.dart b/lib/features/invoicing/presentation/widgets/option_select_field.dart
+index dd51072..4721301 100644
+--- a/lib/features/invoicing/presentation/widgets/option_select_field.dart
++++ b/lib/features/invoicing/presentation/widgets/option_select_field.dart
+@@ -5,8 +5,8 @@ import 'package:seniat/core/widgets/catalog_select_field.dart';
+ /// Un `Selector` del prototipo de facturacion: el campo que abre las
+ /// opciones de texto en una hoja.
+ ///
+-/// Lo usan el asistente de la factura y «Facturar con QR» para el medio de
+-/// pago, el banco y los plazos. El texto de cada opcion es tambien su codigo.
++/// Lo usan el asistente de la factura y «Facturar con QR» para los plazos.
++/// El texto de cada opcion es tambien su codigo.
+ class OptionSelectField extends StatelessWidget {
+   /// Crea el selector.
+   const OptionSelectField({
+diff --git a/test/features/invoicing/data/fiscal_documents_repository_impl_test.dart b/test/features/invoicing/data/fiscal_documents_repository_impl_test.dart
+index 2fb0630..d22b2d8 100644
+--- a/test/features/invoicing/data/fiscal_documents_repository_impl_test.dart
++++ b/test/features/invoicing/data/fiscal_documents_repository_impl_test.dart
+@@ -670,8 +670,6 @@ void main() {
+         place: 'Caracas',
+         items: items,
+         form: PaymentForm.bolivares,
+-        method: 'Pago móvil',
+-        bank: 'Banesco',
+         condition: condition,
+         creditDays: creditDays,
+         validityDays: 15,
+@@ -730,8 +728,6 @@ void main() {
+           ],
+           'preciosIncluyenIva': false,
+           'formaPago': 'BOLIVARES',
+-          'medioPago': 'Pago móvil',
+-          'banco': 'Banesco',
+           'condicionPago': 'CONTADO',
+           'tasaBcv': 650,
+           'vigenciaDias': 15,
+diff --git a/test/features/invoicing/domain/invoice_draft_logic_test.dart b/test/features/invoicing/domain/invoice_draft_logic_test.dart
+index 46780d8..ebd25d7 100644
+--- a/test/features/invoicing/domain/invoice_draft_logic_test.dart
++++ b/test/features/invoicing/domain/invoice_draft_logic_test.dart
+@@ -18,43 +18,16 @@ const _items = [
+ 
+ ProformaRequest _request({
+   PaymentForm form = PaymentForm.bolivares,
+-  String method = 'Efectivo',
+-  String? bank,
+ }) => ProformaRequest(
+   issuer: const FiscalParty(taxId: 'J000000011', name: 'EMISOR C.A.'),
+   receiver: const FiscalParty(taxId: 'J403456789', name: 'CLIENTE C.A.'),
+   place: 'Caracas',
+   items: _items,
+   form: form,
+-  method: method,
+-  bank: bank,
+   condition: PaymentCondition.cash,
+ );
+ 
+ void main() {
+-  group('needsBank', () {
+-    test('is required for transfers, mobile pay and card terminals', () {
+-      for (final method in [
+-        'Transferencia bancaria',
+-        'Pago móvil',
+-        'Punto de venta',
+-        'Transferencia en divisas',
+-      ]) {
+-        expect(needsBank(method), isTrue, reason: method);
+-      }
+-    });
+-
+-    test('is not required for cash', () {
+-      expect(needsBank('Efectivo'), isFalse);
+-      expect(needsBank('Efectivo en divisas'), isFalse);
+-    });
+-
+-    test('every method of each form is either with or without bank', () {
+-      expect(PaymentForm.bolivares.methods, hasLength(4));
+-      expect(PaymentForm.foreign.methods, hasLength(2));
+-    });
+-  });
+-
+   group('igtfCents', () {
+     test('is 3 % half-up in foreign currency', () {
+       expect(igtfCents(10000, PaymentForm.foreign), 300);
+@@ -70,7 +43,7 @@ void main() {
+   });
+ 
+   group('ProformaRequest.toJson', () {
+-    test('omits banco when it does not apply', () {
++    test('omits the optional payment fields when they do not apply', () {
+       final json = _request().toJson();
+ 
+       expect(json, isNot(contains('banco')));
+@@ -86,7 +59,6 @@ void main() {
+         place: 'Caracas',
+         items: [],
+         form: PaymentForm.foreign,
+-        method: 'Efectivo',
+         condition: PaymentCondition.cash,
+         bcvRate: 918.7662,
+       );
+@@ -99,12 +71,16 @@ void main() {
+       expect(formatExchangeRate(1234.5), '1.234,5000');
+     });
+ 
+-    test('sends banco when given and the receiver as special false', () {
+-      final json = _request(method: 'Pago móvil', bank: 'Banesco').toJson();
++    test(
++      'never sends medioPago or banco and sends the receiver as not special',
++      () {
++        final json = _request().toJson();
+ 
+-      expect(json['banco'], 'Banesco');
+-      expect((json['receptor'] as Map)['especial'], isFalse);
+-    });
++        expect(json.containsKey('medioPago'), isFalse);
++        expect(json.containsKey('banco'), isFalse);
++        expect((json['receptor'] as Map)['especial'], isFalse);
++      },
++    );
+   });
+ 
+   group('ProformaRequest.toJson limits', () {
+@@ -135,7 +111,6 @@ void main() {
+           ),
+         ],
+         form: PaymentForm.bolivares,
+-        method: 'Efectivo',
+         condition: PaymentCondition.cash,
+       ).toJson();
+ 
+@@ -167,7 +142,7 @@ void main() {
+   group('draftDocument', () {
+     test('computes totals and the IGTF in foreign currency', () {
+       final doc = draftDocument(
+-        _request(form: PaymentForm.foreign, method: 'Efectivo en divisas'),
++        _request(form: PaymentForm.foreign),
+         proforma: false,
+         now: DateTime.utc(2026, 11, 18),
+       );
+@@ -207,7 +182,6 @@ void main() {
+             ),
+           ],
+           form: PaymentForm.foreign,
+-          method: 'Efectivo en divisas',
+           condition: PaymentCondition.cash,
+         );
+ 
+diff --git a/test/features/invoicing/domain/note_logic_test.dart b/test/features/invoicing/domain/note_logic_test.dart
+index 910920f..f9361b4 100644
+--- a/test/features/invoicing/domain/note_logic_test.dart
++++ b/test/features/invoicing/domain/note_logic_test.dart
+@@ -78,7 +78,6 @@ void main() {
+       id: 'inv-2',
+       igtf: 480000,
+       paymentForm: 'DIVISAS',
+-      paymentMethod: 'Efectivo en divisas',
+     );
+     final doc = noteDraftDocument(
+       invoice: foreign,
+@@ -97,10 +96,8 @@ void main() {
+     );
+ 
+     expect(doc.paymentForm, 'BOLIVARES');
+-    expect(doc.paymentMethod, 'Transferencia bancaria');
+     expect(doc.paymentCondition, 'CONTADO');
+     expect(doc.creditDays, isNull);
+-    expect(doc.bank, isNull);
+     expect(doc.totals.igtf, 0);
+     expect(doc.totals.totalToPay, doc.totals.total);
+     expect(doc.totals.total, 11600);
+diff --git a/test/features/invoicing/domain/note_qr_test.dart b/test/features/invoicing/domain/note_qr_test.dart
+index 13d3af6..f77c1e7 100644
+--- a/test/features/invoicing/domain/note_qr_test.dart
++++ b/test/features/invoicing/domain/note_qr_test.dart
+@@ -135,7 +135,6 @@ FiscalDocument _invoice({
+     lines: base.lines,
+     pricesIncludeVat: true,
+     paymentForm: base.paymentForm,
+-    paymentMethod: base.paymentMethod,
+     paymentCondition: base.paymentCondition,
+     bcvRate: base.bcvRate,
+     totals: base.totals,
+diff --git a/test/features/invoicing/presentation/document_draft_notifier_test.dart b/test/features/invoicing/presentation/document_draft_notifier_test.dart
+index 73d9028..831d336 100644
+--- a/test/features/invoicing/presentation/document_draft_notifier_test.dart
++++ b/test/features/invoicing/presentation/document_draft_notifier_test.dart
+@@ -50,7 +50,6 @@ const _request = ProformaRequest(
+     ),
+   ],
+   form: PaymentForm.bolivares,
+-  method: 'Efectivo',
+   condition: PaymentCondition.cash,
+ );
+ 
+@@ -704,7 +703,6 @@ void main() {
+         ),
+       ],
+       form: _request.form,
+-      method: _request.method,
+       condition: _request.condition,
+     );
+ 
+diff --git a/test/features/invoicing/presentation/document_wizard_catalog_test.dart b/test/features/invoicing/presentation/document_wizard_catalog_test.dart
+index 41fa14c..ceb3753 100644
+--- a/test/features/invoicing/presentation/document_wizard_catalog_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_catalog_test.dart
+@@ -206,7 +206,6 @@ void main() {
+         place: 'Caracas',
+         items: [],
+         form: PaymentForm.bolivares,
+-        method: 'Efectivo',
+         condition: PaymentCondition.cash,
+       ),
+     );
+diff --git a/test/features/invoicing/presentation/document_wizard_test.dart b/test/features/invoicing/presentation/document_wizard_test.dart
+index 30884e2..498be4f 100644
+--- a/test/features/invoicing/presentation/document_wizard_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_test.dart
+@@ -298,7 +298,6 @@ void main() {
+         place: 'Caracas',
+         items: [],
+         form: PaymentForm.bolivares,
+-        method: 'Efectivo',
+         condition: PaymentCondition.cash,
+       ),
+     );
+@@ -1254,9 +1253,9 @@ void main() {
+       expect(find.text('Factura emitida'), findsOneWidget);
+       final request = _sentRequest();
+       expect(request.receiver.taxId, 'J-40345678-9');
+-      // Sin medio ni banco desde el 30/11: el core pone el medio por defecto.
+-      expect(request.method, isNull);
+-      expect(request.bank, isNull);
++      // Sin medio de pago ni banco: la factura no los lleva.
++      expect(request.toJson().containsKey('medioPago'), isFalse);
++      expect(request.toJson().containsKey('banco'), isFalse);
+       expect(request.form, PaymentForm.bolivares);
+       await _tap(tester, 'draft_view');
+       expect(_opened, 'inv-9');
+@@ -1902,7 +1901,7 @@ void main() {
+         ),
+       ).thenAnswer(
+         (_) async => const Error(
+-          ValidationFailure(message: 'Medio de pago inválido.'),
++          ValidationFailure(message: 'Forma de pago inválida.'),
+         ),
+       );
+       await _toReview(tester);
+@@ -1911,7 +1910,7 @@ void main() {
+       await _tap(tester, 'draft_save');
+ 
+       expect(find.byKey(const Key('draft_error')), findsOneWidget);
+-      expect(find.text('Medio de pago inválido.'), findsOneWidget);
++      expect(find.text('Forma de pago inválida.'), findsOneWidget);
+     });
+   });
+ 
+diff --git a/test/features/invoicing/presentation/note_qr_notifier_test.dart b/test/features/invoicing/presentation/note_qr_notifier_test.dart
+index 24cc9a8..5491785 100644
+--- a/test/features/invoicing/presentation/note_qr_notifier_test.dart
++++ b/test/features/invoicing/presentation/note_qr_notifier_test.dart
+@@ -127,7 +127,6 @@ void main() {
+       lines: base.lines,
+       pricesIncludeVat: false,
+       paymentForm: base.paymentForm,
+-      paymentMethod: base.paymentMethod,
+       paymentCondition: base.paymentCondition,
+       bcvRate: base.bcvRate,
+       reference: FiscalDocumentReference(
+diff --git a/test/features/invoicing/presentation/quick_charge_screen_test.dart b/test/features/invoicing/presentation/quick_charge_screen_test.dart
+index 66d5492..bd5ae12 100644
+--- a/test/features/invoicing/presentation/quick_charge_screen_test.dart
++++ b/test/features/invoicing/presentation/quick_charge_screen_test.dart
+@@ -496,8 +496,8 @@ void main() {
+ 
+       final request = _created();
+       expect(request.form, PaymentForm.foreign);
+-      expect(request.method, isNull);
+-      expect(request.bank, isNull);
++      expect(request.toJson().containsKey('medioPago'), isFalse);
++      expect(request.toJson().containsKey('banco'), isFalse);
+     });
+ 
+     testWidgets('without a BCV rate today Divisas does not go on', (
+@@ -543,7 +543,6 @@ void main() {
+ 
+       final request = _created();
+       expect(request.receiver.taxId, 'J-40345678-9');
+-      expect(request.method, isNull);
+       expect(request.condition, PaymentCondition.cash);
+       expect(request.form, PaymentForm.bolivares);
+       expect(request.items, hasLength(1));
+diff --git a/test/support/document_detail_fixtures.dart b/test/support/document_detail_fixtures.dart
+index 803a7f8..7df4f44 100644
+--- a/test/support/document_detail_fixtures.dart
++++ b/test/support/document_detail_fixtures.dart
+@@ -32,7 +32,6 @@ FiscalDocument fullDoc({
+   String? fingerprint,
+   String? invoiceId,
+   String paymentForm = 'BOLIVARES',
+-  String paymentMethod = 'Pago móvil',
+   String paymentCondition = 'CONTADO',
+   int? creditDays,
+   List<FiscalDocumentLine>? lines,
+@@ -78,10 +77,8 @@ FiscalDocument fullDoc({
+         ],
+     pricesIncludeVat: false,
+     paymentForm: paymentForm,
+-    paymentMethod: paymentMethod,
+     paymentCondition: paymentCondition,
+     creditDays: creditDays,
+-    bank: 'Banesco',
+     bcvRate: 650,
+     foreignEquivalentCents: foreignEquivalentCents,
+     expiresAt: expiresAt,
+-- 
+2.56.1.windows.1
+

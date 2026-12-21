@@ -1,0 +1,925 @@
+From 22f285957e3d64bf59e99cc644712356a5c4f6e0 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Fri, 18 Dec 2026 17:02:38 -0400
+Subject: [PATCH] =?UTF-8?q?Despachos:=20veh=C3=ADculo=20y=20conductor=20en?=
+ =?UTF-8?q?=20tres=20l=C3=ADneas,=20una=20gu=C3=ADa=20por=20factura=20y=20?=
+ =?UTF-8?q?PDF=20sin=20huecos?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+El transporte suma marca, modelo, nº de transporte, tipo de licencia y contacto (opcionales, por acordar con el core). El PDF y las pantallas los muestran en tres líneas cada bloque. Una factura con guía vigente no admite otra (provisional). Un despacho sin motivo no muestra el rótulo vacío, y la guía facturada después cita el número de control.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  23 ++++
+ lib/features/invoicing/data/dispatch_pdf.dart |  85 +++++++++----
+ .../invoicing/data/dtos/dispatch_dto.dart     |  10 ++
+ .../invoicing/domain/dispatch_logic.dart      |  80 ++++++++++--
+ .../invoicing/domain/entities/dispatch.dart   |  39 +++++-
+ .../screens/dispatch_new_screen.dart          | 102 +++++++++++++--
+ .../invoicing/data/dispatch_pdf_test.dart     |  33 +++++
+ .../data/dispatch_transport_dto_test.dart     |  94 ++++++++++++++
+ .../invoicing/domain/dispatch_logic_test.dart | 119 +++++++++++++++++-
+ .../presentation/dispatch_screens_test.dart   |  57 +++++++++
+ 10 files changed, 594 insertions(+), 48 deletions(-)
+ create mode 100644 test/features/invoicing/data/dispatch_transport_dto_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..65a8fdc 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2109,6 +2109,29 @@ del core §3.11 (`docs/GUIA_INTEGRACION_MOVIL.md`) y guía del front §14.
+   `DEVOLUCION`, `OTRO` con descripción). Estados `PENDIENTE_FACTURAR → FACTURADA → ENTREGADA`.
+   La factura que la ampara la cita en `guiaReferida` (art. 58), y después se registra en la guía.
+ 
++### Reglas de documentos (reunión del 18-dic-2026)
++
++- **Referencias.** La nota de crédito cita a la factura (`referencia`: número, control, fecha) y la
++  factura nunca cita a la nota: solo dice «Anulada, compensada con nota de crédito». La orden o guía
++  emitida **después** de la factura la cita con tipo, número y número de control («Entrega de la
++  factura Nº … · control … · fecha»); la emitida **antes** la cita después la factura (`guiaReferida`:
++  «Ref. Guía de despacho» / «Ref. Orden de entrega» en la hoja y en el PDF de la factura), y la guía
++  pasa a decir «Facturada en la factura Nº … · control … · fecha».
++- **Una guía por factura (provisional).** Mientras una factura tenga una guía de despacho vigente la
++  app no deja emitir otra (`activeGuideOf`, pantalla «Esta factura ya tiene su guía» con «Ver la
++  guía»); una anulada no cuenta y las órdenes de entrega no entran. Lo valida Teo con Tributos y
++  quizá se consulte a Lima: si cambia, se quita `activeGuideOf` de `DispatchNewScreen`.
++- **Vehículo y conductor.** `transporte` suma, todos opcionales (hasta 50 caracteres), `marca`,
++  `modelo`, `numeroTransporte`, `licencia` y `contacto`. **Campos nuevos del core por acordar con
++  Guillermo y Teo**; la app los manda y lee si existen y los despachos de antes se ven igual. No
++  entran en el texto que firma el teléfono (`dispatchSigningIntent`): si el core los firma, hay que
++  cambiar el texto a la vez. El PDF y la hoja los muestran en tres líneas: *Vehículo*: vehículo /
++  marca y modelo / placa y nº de transporte; *Conductor*: nombre / identificación y tipo de licencia /
++  nro. de contacto (`dispatchTransportLines`). Un dato que no se dio no sale, y una línea sin datos
++  tampoco.
++- **Sin huecos en el PDF.** Un despacho sin motivo (los de antes) no muestra «Motivo:» vacío; la
++  factura vive en su propia línea y se acortó el espacio entre la firma y las leyendas.
++
+ ### Endpoints (por el gateway, cliente `invoicingDio`)
+ 
+ | Método y ruta | Uso |
+diff --git a/lib/features/invoicing/data/dispatch_pdf.dart b/lib/features/invoicing/data/dispatch_pdf.dart
+index 6680247..bf961c1 100644
+--- a/lib/features/invoicing/data/dispatch_pdf.dart
++++ b/lib/features/invoicing/data/dispatch_pdf.dart
+@@ -142,15 +142,15 @@ class _DispatchPdf {
+                 ),
+               ),
+             ],
+-            pw.SizedBox(height: 10),
+-            _signature(),
+             pw.SizedBox(height: 8),
++            _signature(),
++            pw.SizedBox(height: 4),
+             _text(
+               d.withPrices ? dispatchPdfPricesNotice : dispatchPdfNotice,
+               size: 7,
+               font: bold,
+             ),
+-            pw.SizedBox(height: 6),
++            pw.SizedBox(height: 4),
+             ...k.bodyLegends(d.legends),
+           ],
+         ),
+@@ -247,38 +247,77 @@ class _DispatchPdf {
+     ),
+   );
+ 
+-  pw.Widget _conditions() => pw.Wrap(
+-    spacing: 16,
+-    runSpacing: 2,
+-    children: [
++  /// El traslado: lo corto (fecha, motivo) en una fila y la factura, que es
++  /// un texto largo, en su propia linea. Un dato vacio no sale: no queda el
++  /// rotulo suelto ni el hueco.
++  pw.Widget _conditions() {
++    const shown = {'Factura'};
++    const hidden = {
++      'Fecha de emisión',
++      'Destinatario',
++      'RIF del destinatario',
++      'Dirección de destino',
++    };
++    final facts = [
+       for (final (label, value) in dispatchFacts(d, pdf: true))
+-        if (!const {
+-          'Fecha de emisión',
+-          'Destinatario',
+-          'RIF del destinatario',
+-          'Dirección de destino',
+-        }.contains(label))
+-          _field(label, value),
+-    ],
+-  );
+-
+-  pw.Widget _transport() => _box(
+-    pw.Column(
++        if (!hidden.contains(label) && value.trim().isNotEmpty) (label, value),
++    ];
++    return pw.Column(
+       crossAxisAlignment: pw.CrossAxisAlignment.start,
+       children: [
+-        _section('Transporte'),
+         pw.Wrap(
+           spacing: 16,
+           runSpacing: 2,
+           children: [
+-            for (final (label, value) in dispatchTransportFacts(d.transport))
+-              _field(label, value),
++            for (final (label, value) in facts)
++              if (!shown.contains(label)) _field(label, value),
+           ],
+         ),
++        for (final (label, value) in facts)
++          if (shown.contains(label)) ...[
++            pw.SizedBox(height: 2),
++            _field(label, value),
++          ],
+       ],
+-    ),
++    );
++  }
++
++  /// Una linea de un bloque: uno o dos datos lado a lado.
++  pw.Widget _transportLine(List<(String, String)> row) => pw.Wrap(
++    spacing: 16,
++    runSpacing: 2,
++    children: [for (final (label, value) in row) _field(label, value)],
+   );
+ 
++  /// El vehiculo y el conductor, uno junto al otro y en tres lineas cada uno
++  /// (pedido del 18/12).
++  pw.Widget _transport() {
++    final lines = dispatchTransportLines(d.transport);
++    pw.Widget block(String title, List<List<(String, String)>> rows) =>
++        pw.Expanded(
++          child: pw.Column(
++            crossAxisAlignment: pw.CrossAxisAlignment.start,
++            children: [
++              _section(title),
++              for (final row in rows) ...[
++                _transportLine(row),
++                pw.SizedBox(height: 2),
++              ],
++            ],
++          ),
++        );
++    return _box(
++      pw.Row(
++        crossAxisAlignment: pw.CrossAxisAlignment.start,
++        children: [
++          block('Vehículo', lines.vehicle),
++          pw.SizedBox(width: 14),
++          block('Conductor', lines.driver),
++        ],
++      ),
++    );
++  }
++
+   pw.Widget _cell(
+     String value, {
+     pw.Font? font,
+diff --git a/lib/features/invoicing/data/dtos/dispatch_dto.dart b/lib/features/invoicing/data/dtos/dispatch_dto.dart
+index 2f08f5e..50521ab 100644
+--- a/lib/features/invoicing/data/dtos/dispatch_dto.dart
++++ b/lib/features/invoicing/data/dtos/dispatch_dto.dart
+@@ -171,8 +171,13 @@ abstract final class DispatchDto {
+       'transporte': {
+         'placa': transport.plate,
+         'vehiculo': ?transport.vehicle,
++        'marca': ?transport.vehicleBrand,
++        'modelo': ?transport.vehicleModel,
++        'numeroTransporte': ?transport.transportNumber,
+         'conductorCedula': transport.driverId,
+         'conductorNombre': transport.driverName,
++        'licencia': ?transport.driverLicense,
++        'contacto': ?transport.driverContact,
+       },
+       'lineas': [
+         for (final line in request.lines)
+@@ -221,8 +226,13 @@ abstract final class DispatchDto {
+       DispatchTransport(
+         plate: _string(json['placa']) ?? '',
+         vehicle: _string(json['vehiculo']),
++        vehicleBrand: _string(json['marca']),
++        vehicleModel: _string(json['modelo']),
++        transportNumber: _string(json['numeroTransporte']),
+         driverId: _string(json['conductorCedula']) ?? '',
+         driverName: _string(json['conductorNombre']) ?? '',
++        driverLicense: _string(json['licencia']),
++        driverContact: _string(json['contacto']),
+       );
+ 
+   static DispatchLine _line(Map<String, dynamic> json) => DispatchLine(
+diff --git a/lib/features/invoicing/domain/dispatch_logic.dart b/lib/features/invoicing/domain/dispatch_logic.dart
+index 2736d20..772dd81 100644
+--- a/lib/features/invoicing/domain/dispatch_logic.dart
++++ b/lib/features/invoicing/domain/dispatch_logic.dart
+@@ -23,6 +23,10 @@ const int dispatchShortCodeMax = 15;
+ /// Largo maximo del vehiculo.
+ const int dispatchVehicleMax = 100;
+ 
++/// Largo maximo de la marca, el modelo, el numero de transporte, la licencia
++/// y el contacto del conductor.
++const int dispatchTransportFieldMax = 50;
++
+ /// Largo maximo del nombre del conductor y del destinatario.
+ const int dispatchNameMax = 150;
+ 
+@@ -446,7 +450,8 @@ String dispatchInvoiceLegend(Dispatch d, {bool pdf = false}) {
+     return d.bornFromInvoice
+         ? 'Entrega de la factura Nº ${invoice.number} · control '
+               '${invoice.controlNumber ?? '—'} · $date'
+-        : 'Facturada en la factura Nº ${invoice.number} del $date';
++        : 'Facturada en la factura Nº ${invoice.number} · control '
++              '${invoice.controlNumber ?? '—'} · $date';
+   }
+   if (d.billing != DispatchBilling.pending) {
+     return 'No aplica (traslado sin venta)';
+@@ -459,6 +464,18 @@ String dispatchInvoiceLegend(Dispatch d, {bool pdf = false}) {
+             'documento';
+ }
+ 
++/// La guia de despacho vigente de una factura, o `null` si no tiene.
++///
++/// Por ahora una factura lleva una sola guia (18/12, por validar con
++/// Tributos): mientras esta siga vigente no se emite otra; una anulada no
++/// cuenta. Las ordenes de entrega no entran en la cuenta.
++Dispatch? activeGuideOf(InvoiceDeliveries deliveries) {
++  for (final d in deliveries.orders) {
++    if (d.type == DispatchType.dispatchGuide && !d.isVoided) return d;
++  }
++  return null;
++}
++
+ /// La entrega para leer: `Entregada el 12/12/2026` o `Sin entregar`.
+ String dispatchDeliveryText(Dispatch d) => switch (d.deliveredAt) {
+   final at? => 'Entregada el ${formatShortDate(at)}',
+@@ -535,7 +552,8 @@ List<(String, String)> dispatchFacts(Dispatch d, {bool pdf = false}) => [
+   ('Fecha de emisión', formatShortDate(d.issuedAt)),
+   if (d.transferDate case final date?)
+     ('Fecha del traslado', formatIsoDate(date)),
+-  ('Motivo', d.reasonText),
++  // Un despacho sin motivo (los de antes) no muestra el rotulo vacio.
++  if (d.reasonText.isNotEmpty) ('Motivo', d.reasonText),
+   if (d.reasonDescription case final text? when text.isNotEmpty)
+     ('Descripción del motivo', text),
+   ('Factura', dispatchInvoiceLegend(d, pdf: pdf)),
+@@ -614,14 +632,56 @@ String dispatchRequestLineText(
+   ].join(' · ');
+ }
+ 
+-/// El transporte como `(rotulo, valor)`.
+-List<(String, String)> dispatchTransportFacts(DispatchTransport t) => [
+-  ('Placa', t.plate),
+-  if (t.vehicle case final vehicle? when vehicle.isNotEmpty)
+-    ('Vehículo', vehicle),
+-  ('Cédula del conductor', t.driverId),
+-  ('Conductor', t.driverName),
+-];
++/// El vehiculo y el conductor de un despacho en tres lineas cada uno (pedido
++/// del 18/12), con uno o dos datos por linea como `(rotulo, valor)`:
++///
++/// - Vehiculo: el vehiculo; marca y modelo; placa y numero de transporte.
++/// - Conductor: el nombre; identificacion y tipo de licencia; numero de
++///   contacto.
++///
++/// Un dato opcional que no se dio no sale, y una linea sin datos tampoco: un
++/// despacho de antes (solo placa, vehiculo y conductor) se lee igual de
++/// ordenado.
++typedef DispatchTransportLines = ({
++  List<List<(String, String)>> vehicle,
++  List<List<(String, String)>> driver,
++});
++
++/// Arma [DispatchTransportLines] con el transporte [t].
++DispatchTransportLines dispatchTransportLines(DispatchTransport t) {
++  String? value(String? text) =>
++      text == null || text.trim().isEmpty ? null : text.trim();
++  List<List<(String, String)>> lines(List<List<(String, String?)>> rows) => [
++    for (final row in rows)
++      [
++        for (final (label, text) in row)
++          if (value(text) case final v?) (label, v),
++      ],
++  ].where((row) => row.isNotEmpty).toList();
++  return (
++    vehicle: lines([
++      [('Vehículo', t.vehicle)],
++      [('Marca', t.vehicleBrand), ('Modelo', t.vehicleModel)],
++      [('Placa', t.plate), ('Nº de transporte', t.transportNumber)],
++    ]),
++    driver: lines([
++      [('Nombre', t.driverName)],
++      [('Identificación', t.driverId), ('Tipo de licencia', t.driverLicense)],
++      [('Nro. de contacto', t.driverContact)],
++    ]),
++  );
++}
++
++/// El transporte como `(rotulo, valor)`, uno por dato, para las pantallas que
++/// los listan: el vehiculo y luego el conductor, con los rotulos de
++/// [dispatchTransportLines].
++List<(String, String)> dispatchTransportFacts(DispatchTransport t) {
++  final lines = dispatchTransportLines(t);
++  return [
++    for (final row in lines.vehicle) ...row,
++    for (final row in lines.driver) ...row,
++  ];
++}
+ 
+ /// El nombre del PDF del despacho: `guia-despacho-000001.pdf`.
+ String dispatchPdfFileName(Dispatch d) => '${_fileStem(d)}.pdf';
+diff --git a/lib/features/invoicing/domain/entities/dispatch.dart b/lib/features/invoicing/domain/entities/dispatch.dart
+index d31bd37..8a4a671 100644
+--- a/lib/features/invoicing/domain/entities/dispatch.dart
++++ b/lib/features/invoicing/domain/entities/dispatch.dart
+@@ -237,6 +237,11 @@ class DispatchTransport {
+     required this.driverId,
+     required this.driverName,
+     this.vehicle,
++    this.vehicleBrand,
++    this.vehicleModel,
++    this.transportNumber,
++    this.driverLicense,
++    this.driverContact,
+   });
+ 
+   /// Placa del vehiculo.
+@@ -245,23 +250,53 @@ class DispatchTransport {
+   /// Descripcion del vehiculo, opcional.
+   final String? vehicle;
+ 
++  /// Marca del vehiculo, opcional (18/12).
++  final String? vehicleBrand;
++
++  /// Modelo del vehiculo, opcional (18/12).
++  final String? vehicleModel;
++
++  /// Numero de transporte, opcional (18/12).
++  final String? transportNumber;
++
+   /// Cedula del conductor.
+   final String driverId;
+ 
+   /// Nombre del conductor.
+   final String driverName;
+ 
++  /// Tipo de licencia del conductor, opcional (18/12).
++  final String? driverLicense;
++
++  /// Numero de contacto del conductor, opcional (18/12).
++  final String? driverContact;
++
+   @override
+   bool operator ==(Object other) =>
+       identical(this, other) ||
+       other is DispatchTransport &&
+           other.plate == plate &&
+           other.vehicle == vehicle &&
++          other.vehicleBrand == vehicleBrand &&
++          other.vehicleModel == vehicleModel &&
++          other.transportNumber == transportNumber &&
+           other.driverId == driverId &&
+-          other.driverName == driverName;
++          other.driverName == driverName &&
++          other.driverLicense == driverLicense &&
++          other.driverContact == driverContact;
+ 
+   @override
+-  int get hashCode => Object.hash(plate, vehicle, driverId, driverName);
++  int get hashCode => Object.hash(
++    plate,
++    vehicle,
++    vehicleBrand,
++    vehicleModel,
++    transportNumber,
++    driverId,
++    driverName,
++    driverLicense,
++    driverContact,
++  );
+ }
+ 
+ /// Una linea del despacho: cuanto, de que y en que unidad; el precio
+diff --git a/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart b/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart
+index 62aa5c9..bc7f07e 100644
+--- a/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart
++++ b/lib/features/invoicing/presentation/screens/dispatch_new_screen.dart
+@@ -104,6 +104,35 @@ class DispatchNewScreen extends ConsumerWidget {
+           onPressed: onCertificate,
+         ),
+       ]),
++      AsyncData(:final value)
++          when value.issued == null &&
++              type == DispatchType.dispatchGuide &&
++              value.deliveries != null &&
++              activeGuideOf(value.deliveries!) != null =>
++        _frame([
++          EmptyStateView(
++            key: const Key('dispatch_new_has_guide'),
++            icon: LucideIcons.fileText,
++            title: 'Esta factura ya tiene su guía',
++            message:
++                'Por ahora cada factura lleva una sola guía de despacho '
++                '(Nº ${activeGuideOf(value.deliveries!)!.number}). Si te '
++                'equivocaste, anúlala y emite otra.',
++          ),
++          if (onDispatch != null)
++            AppButton.primary(
++              key: const Key('dispatch_new_open_guide'),
++              label: 'Ver la guía',
++              onPressed: () =>
++                  onDispatch!(activeGuideOf(value.deliveries!)!.id),
++            ),
++          if (onBack != null)
++            AppButton.secondary(
++              key: const Key('dispatch_new_back'),
++              label: 'Volver',
++              onPressed: onBack,
++            ),
++        ]),
+       AsyncData(:final value)
+           when value.issued == null &&
+               value.deliveries != null &&
+@@ -245,8 +274,13 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+   final _reasonText = TextEditingController();
+   final _plate = TextEditingController();
+   final _vehicle = TextEditingController();
++  final _vehicleBrand = TextEditingController();
++  final _vehicleModel = TextEditingController();
++  final _transportNumber = TextEditingController();
+   final _driverId = TextEditingController();
+   final _driverName = TextEditingController();
++  final _driverLicense = TextEditingController();
++  final _driverContact = TextEditingController();
+   final _transferDateText = TextEditingController();
+ 
+   late DispatchType _type = widget.initialType;
+@@ -318,8 +352,13 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+       _reasonText,
+       _plate,
+       _vehicle,
++      _vehicleBrand,
++      _vehicleModel,
++      _transportNumber,
+       _driverId,
+       _driverName,
++      _driverLicense,
++      _driverContact,
+       _transferDateText,
+     ]) {
+       c.dispose();
+@@ -374,8 +413,13 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+       transport: DispatchTransport(
+         plate: _plate.text.trim(),
+         vehicle: optionalText(_vehicle.text),
++        vehicleBrand: optionalText(_vehicleBrand.text),
++        vehicleModel: optionalText(_vehicleModel.text),
++        transportNumber: optionalText(_transportNumber.text),
+         driverId: _driverId.text.trim(),
+         driverName: _driverName.text.trim(),
++        driverLicense: optionalText(_driverLicense.text),
++        driverContact: optionalText(_driverContact.text),
+       ),
+       lines: [
+         for (final line in _lines)
+@@ -637,7 +681,28 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+             helperText: 'Si no la eliges, es hoy. No puede ser anterior.',
+             onTap: () => unawaited(_pickDate()),
+           ),
+-          const Text('Transporte', style: AppTypography.sectionTitle),
++          const Text('Vehículo', style: AppTypography.sectionTitle),
++          _text(
++            'dispatch_vehicle',
++            'Vehículo (opcional)',
++            _vehicle,
++            hint: 'Camión NPR blanco',
++            maxLength: dispatchVehicleMax,
++          ),
++          _text(
++            'dispatch_vehicle_brand',
++            'Marca (opcional)',
++            _vehicleBrand,
++            hint: 'Chevrolet',
++            maxLength: dispatchTransportFieldMax,
++          ),
++          _text(
++            'dispatch_vehicle_model',
++            'Modelo (opcional)',
++            _vehicleModel,
++            hint: 'NPR',
++            maxLength: dispatchTransportFieldMax,
++          ),
+           _text(
+             'dispatch_plate',
+             'Placa',
+@@ -647,11 +712,19 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+             requiredMessage: 'Escribe la placa del vehículo.',
+           ),
+           _text(
+-            'dispatch_vehicle',
+-            'Vehículo (opcional)',
+-            _vehicle,
+-            hint: 'Camión NPR blanco',
+-            maxLength: dispatchVehicleMax,
++            'dispatch_transport_number',
++            'Nº de transporte (opcional)',
++            _transportNumber,
++            code: true,
++            maxLength: dispatchTransportFieldMax,
++          ),
++          const Text('Conductor', style: AppTypography.sectionTitle),
++          _text(
++            'dispatch_driver_name',
++            'Nombre del conductor',
++            _driverName,
++            maxLength: dispatchNameMax,
++            requiredMessage: 'Escribe el nombre del conductor.',
+           ),
+           _text(
+             'dispatch_driver_id',
+@@ -663,11 +736,18 @@ class _DispatchFormState extends ConsumerState<_DispatchForm> {
+             requiredMessage: 'Escribe la cédula del conductor.',
+           ),
+           _text(
+-            'dispatch_driver_name',
+-            'Nombre del conductor',
+-            _driverName,
+-            maxLength: dispatchNameMax,
+-            requiredMessage: 'Escribe el nombre del conductor.',
++            'dispatch_driver_license',
++            'Tipo de licencia (opcional)',
++            _driverLicense,
++            hint: '5.ª',
++            maxLength: dispatchTransportFieldMax,
++          ),
++          _text(
++            'dispatch_driver_contact',
++            'Nro. de contacto (opcional)',
++            _driverContact,
++            hint: '0414-1234567',
++            maxLength: dispatchTransportFieldMax,
+           ),
+         ],
+       ),
+diff --git a/test/features/invoicing/data/dispatch_pdf_test.dart b/test/features/invoicing/data/dispatch_pdf_test.dart
+index 273488f..39ab656 100644
+--- a/test/features/invoicing/data/dispatch_pdf_test.dart
++++ b/test/features/invoicing/data/dispatch_pdf_test.dart
+@@ -23,6 +23,39 @@ void main() {
+     expect(document.document.pdfPageList.pages, hasLength(1));
+   });
+ 
++  test('con vehículo y conductor completos sigue en una hoja', () async {
++    final dispatch = sampleDispatch(
++      extra: const {
++        'transporte': {
++          'placa': 'AB123CD',
++          'vehiculo': 'Camión NPR blanco',
++          'marca': 'Chevrolet',
++          'modelo': 'NPR',
++          'numeroTransporte': 'TR-0045',
++          'conductorCedula': 'V12345678',
++          'conductorNombre': 'PEDRO PÉREZ',
++          'licencia': '5.ª',
++          'contacto': '0414-1234567',
++        },
++      },
++    );
++    final document = dispatchPdfDocumentWith(
++      dispatch,
++      await loadInvoicePdfAssets(),
++    );
++    await document.save();
++
++    expect(document.document.pdfPageList.pages, hasLength(1));
++  });
++
++  test('un despacho sin motivo se arma igual', () async {
++    final bytes = await buildDispatchPdf(
++      sampleDispatch(extra: const {'motivo': null, 'motivoEtiqueta': null}),
++    );
++
++    expect(ascii.decode(bytes.sublist(0, 5)), '%PDF-');
++  });
++
+   test('la orden de una factura tambien se arma', () async {
+     final bytes = await buildDispatchPdf(sampleOrder());
+ 
+diff --git a/test/features/invoicing/data/dispatch_transport_dto_test.dart b/test/features/invoicing/data/dispatch_transport_dto_test.dart
+new file mode 100644
+index 0000000..c043e9f
+--- /dev/null
++++ b/test/features/invoicing/data/dispatch_transport_dto_test.dart
+@@ -0,0 +1,94 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/features/invoicing/data/dtos/dispatch_dto.dart';
++import 'package:seniat/features/invoicing/domain/entities/dispatch.dart';
++import 'package:seniat/features/invoicing/domain/signing.dart';
++
++import '../dispatch_test_support.dart';
++
++DispatchRequest _request(DispatchTransport transport) => DispatchRequest(
++  type: DispatchType.dispatchGuide,
++  destination: 'Maracay',
++  transport: transport,
++  lines: const [],
++);
++
++void main() {
++  group('transporte ampliado (18/12)', () {
++    test('lee marca, modelo, nº de transporte, licencia y contacto', () {
++      final d = sampleDispatch(
++        extra: const {
++          'transporte': {
++            'placa': 'AB123CD',
++            'vehiculo': 'Camión NPR blanco',
++            'marca': 'Chevrolet',
++            'modelo': 'NPR',
++            'numeroTransporte': 'TR-0045',
++            'conductorCedula': 'V12345678',
++            'conductorNombre': 'PEDRO PÉREZ',
++            'licencia': '5.ª',
++            'contacto': '0414-1234567',
++          },
++        },
++      );
++
++      expect(d.transport.vehicleBrand, 'Chevrolet');
++      expect(d.transport.vehicleModel, 'NPR');
++      expect(d.transport.transportNumber, 'TR-0045');
++      expect(d.transport.driverLicense, '5.ª');
++      expect(d.transport.driverContact, '0414-1234567');
++    });
++
++    test('un despacho de antes no trae los datos nuevos', () {
++      final d = sampleDispatch();
++
++      expect(d.transport.vehicleBrand, isNull);
++      expect(d.transport.driverLicense, isNull);
++      expect(d.transport.driverContact, isNull);
++    });
++
++    test('el cuerpo los manda solo si se escribieron', () {
++      const key = ConversionAuthorization.key('1234');
++      final full = DispatchDto.requestBody(
++        _request(
++          const DispatchTransport(
++            plate: 'AB123CD',
++            vehicleBrand: 'Chevrolet',
++            vehicleModel: 'NPR',
++            transportNumber: 'TR-0045',
++            driverId: 'V12345678',
++            driverName: 'Pedro Pérez',
++            driverLicense: '5.ª',
++            driverContact: '0414-1234567',
++          ),
++        ),
++        key,
++      );
++      expect(full['transporte'], {
++        'placa': 'AB123CD',
++        'marca': 'Chevrolet',
++        'modelo': 'NPR',
++        'numeroTransporte': 'TR-0045',
++        'conductorCedula': 'V12345678',
++        'conductorNombre': 'Pedro Pérez',
++        'licencia': '5.ª',
++        'contacto': '0414-1234567',
++      });
++
++      final bare = DispatchDto.requestBody(
++        _request(
++          const DispatchTransport(
++            plate: 'AB123CD',
++            driverId: 'V12345678',
++            driverName: 'Pedro Pérez',
++          ),
++        ),
++        key,
++      );
++      expect(bare['transporte'], {
++        'placa': 'AB123CD',
++        'conductorCedula': 'V12345678',
++        'conductorNombre': 'Pedro Pérez',
++      });
++    });
++  });
++}
+diff --git a/test/features/invoicing/domain/dispatch_logic_test.dart b/test/features/invoicing/domain/dispatch_logic_test.dart
+index a007c93..2e389fe 100644
+--- a/test/features/invoicing/domain/dispatch_logic_test.dart
++++ b/test/features/invoicing/domain/dispatch_logic_test.dart
+@@ -411,6 +411,119 @@ void main() {
+     );
+   });
+ 
++  group('vehículo y conductor en tres líneas (18/12)', () {
++    const full = DispatchTransport(
++      plate: 'AB123CD',
++      vehicle: 'Camión NPR blanco',
++      vehicleBrand: 'Chevrolet',
++      vehicleModel: 'NPR',
++      transportNumber: 'TR-0045',
++      driverId: 'V12345678',
++      driverName: 'Pedro Pérez',
++      driverLicense: '5.ª',
++      driverContact: '0414-1234567',
++    );
++
++    test('con todos los datos, tres líneas cada uno en el orden pedido', () {
++      final lines = dispatchTransportLines(full);
++
++      expect(lines.vehicle, [
++        [('Vehículo', 'Camión NPR blanco')],
++        [('Marca', 'Chevrolet'), ('Modelo', 'NPR')],
++        [('Placa', 'AB123CD'), ('Nº de transporte', 'TR-0045')],
++      ]);
++      expect(lines.driver, [
++        [('Nombre', 'Pedro Pérez')],
++        [('Identificación', 'V12345678'), ('Tipo de licencia', '5.ª')],
++        [('Nro. de contacto', '0414-1234567')],
++      ]);
++    });
++
++    test('un despacho de antes (placa y conductor) no deja líneas vacías', () {
++      const old = DispatchTransport(
++        plate: 'AB123CD',
++        driverId: 'V12345678',
++        driverName: 'Pedro Pérez',
++      );
++      final lines = dispatchTransportLines(old);
++
++      expect(lines.vehicle, [
++        [('Placa', 'AB123CD')],
++      ]);
++      expect(lines.driver, [
++        [('Nombre', 'Pedro Pérez')],
++        [('Identificación', 'V12345678')],
++      ]);
++    });
++
++    test('un dato en blanco no sale', () {
++      const blank = DispatchTransport(
++        plate: 'AB123CD',
++        vehicle: '  ',
++        vehicleBrand: 'Chevrolet',
++        transportNumber: '',
++        driverId: 'V12345678',
++        driverName: 'Pedro Pérez',
++      );
++
++      expect(dispatchTransportLines(blank).vehicle, [
++        [('Marca', 'Chevrolet')],
++        [('Placa', 'AB123CD')],
++      ]);
++    });
++
++    test('la lista plana va el vehículo y luego el conductor', () {
++      expect(dispatchTransportFacts(full).map((f) => f.$1), [
++        'Vehículo',
++        'Marca',
++        'Modelo',
++        'Placa',
++        'Nº de transporte',
++        'Nombre',
++        'Identificación',
++        'Tipo de licencia',
++        'Nro. de contacto',
++      ]);
++    });
++  });
++
++  group('el motivo en blanco no sale', () {
++    test('sin motivo no hay rótulo vacío', () {
++      final noReason = sampleDispatch(
++        extra: const {'motivo': null, 'motivoEtiqueta': null},
++      );
++      expect(
++        dispatchFacts(noReason).map((f) => f.$1),
++        isNot(contains('Motivo')),
++      );
++      expect(
++        dispatchFacts(sampleDispatch()).map((f) => f.$1),
++        contains('Motivo'),
++      );
++    });
++  });
++
++  group('una sola guía por factura (18/12)', () {
++    test('una guía vigente cuenta; la anulada y las órdenes no', () {
++      final guide = dispatchJson(
++        id: 'g1',
++        status: 'FACTURADA',
++      );
++      final voided = dispatchJson(
++        id: 'g2',
++        extra: const {'vigencia': 'ANULADA'},
++      );
++      final order = dispatchJson(id: 'o1', type: 'ORDEN_ENTREGA');
++
++      expect(activeGuideOf(sampleDeliveries(orders: [order])), isNull);
++      expect(activeGuideOf(sampleDeliveries(orders: [voided])), isNull);
++      expect(
++        activeGuideOf(sampleDeliveries(orders: [order, guide]))?.id,
++        'g1',
++      );
++    });
++  });
++
+   group('dispatchInvoiceLegend (leyenda del documento de origen)', () {
+     const invoice = {
+       'id': 'f1',
+@@ -441,7 +554,8 @@ void main() {
+       final invoiced = sampleDispatch(status: 'FACTURADA', invoice: invoice);
+       expect(
+         dispatchInvoiceLegend(invoiced),
+-        'Facturada en la factura Nº 000009 del 12/12/2026',
++        'Facturada en la factura Nº 000009 · control 00-00000003 · '
++        '12/12/2026',
+       );
+       expect(
+         dispatchInvoiceLegend(sampleDispatch()),
+@@ -457,7 +571,8 @@ void main() {
+         dispatchFacts(invoiced, pdf: true),
+         contains((
+           'Factura',
+-          'Facturada en la factura Nº 000009 del 12/12/2026',
++          'Facturada en la factura Nº 000009 · control 00-00000003 · '
++              '12/12/2026',
+         )),
+       );
+     });
+diff --git a/test/features/invoicing/presentation/dispatch_screens_test.dart b/test/features/invoicing/presentation/dispatch_screens_test.dart
+index b90581b..3f2219b 100644
+--- a/test/features/invoicing/presentation/dispatch_screens_test.dart
++++ b/test/features/invoicing/presentation/dispatch_screens_test.dart
+@@ -727,6 +727,63 @@ void main() {
+       expect(find.byKey(const Key('dispatch_new_complete')), findsOneWidget);
+     });
+ 
++    testWidgets('una factura con guía vigente no admite otra (18/12)', (
++      tester,
++    ) async {
++      String? opened;
++      when(() => _dispatches.invoiceDeliveries(dispatchInvoiceId)).thenAnswer(
++        (_) async => Success(
++          sampleDeliveries(
++            orders: [
++              dispatchJson(
++                id: 'g0000000-0000-4000-8000-000000000001',
++                number: '000007',
++              ),
++            ],
++          ),
++        ),
++      );
++      await _pump(
++        tester,
++        DispatchNewScreen(
++          type: DispatchType.dispatchGuide,
++          invoiceId: dispatchInvoiceId,
++          onDispatch: (id) => opened = id,
++        ),
++      );
++
++      expect(find.byKey(const Key('dispatch_new_has_guide')), findsOneWidget);
++      expect(find.textContaining('000007'), findsOneWidget);
++      expect(find.byKey(const Key('dispatch_continue')), findsNothing);
++      await _tap(tester, 'dispatch_new_open_guide');
++      expect(opened, 'g0000000-0000-4000-8000-000000000001');
++    });
++
++    testWidgets('la orden sí se puede emitir aunque haya una guía', (
++      tester,
++    ) async {
++      when(() => _dispatches.invoiceDeliveries(dispatchInvoiceId)).thenAnswer(
++        (_) async => Success(
++          sampleDeliveries(
++            orders: [
++              dispatchJson(
++                id: 'g0000000-0000-4000-8000-000000000001',
++              ),
++            ],
++          ),
++        ),
++      );
++      await _pump(
++        tester,
++        const DispatchNewScreen(
++          type: DispatchType.deliveryOrder,
++          invoiceId: dispatchInvoiceId,
++        ),
++      );
++
++      expect(find.byKey(const Key('dispatch_new_has_guide')), findsNothing);
++    });
++
+     testWidgets('la guia pide destinatario y motivo y manda el emisor', (
+       tester,
+     ) async {
+-- 
+2.56.1.windows.1
+

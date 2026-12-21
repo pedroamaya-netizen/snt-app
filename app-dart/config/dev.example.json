@@ -1,0 +1,16 @@
+{
+  "FLAVOR": "dev",
+  "API_BASE_URL": "",
+  "USE_FAKE_AUTH": false,
+  "FACTURACION": false,
+  "HMAC_CLIENT_ID": "saime-integration",
+  "HMAC_CLIENT_SECRET_SAIME": "",
+  "BCS_ENVIRONMENT": "staging",
+  "INVOICING_API_BASE_URL": "",
+  "INVOICING_API_KEY": "",
+  "APACUANA_LIVENESS": "",
+  "APACUANA_API_URL": "http://localhost:8091",
+  "APACUANA_API_KEY": "local-apikey",
+  "APACUANA_SECRET_KEY": "local-secretkey",
+  "APACUANA_VERIFICATION_ID": "local-verification"
+}

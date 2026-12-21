@@ -1,0 +1,380 @@
+From 1927747d012c0dc33835be53ea7266daa9fe13e8 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 15:37:13 -0400
+Subject: [PATCH] Libros: el cierre del mes, los periodos y el resumen salen
+ del core
+
+La pantalla ya tenia el aviso de estado, "Lo que declaras" y "Cerrar el mes";
+faltaba pedirlos. BooksApi usa el contrato de periodos que el core ya tiene,
+por el gateway (/api/invoicing/books/periods[/{AAAAMM}[/close]]). Con 404 o
+501 la app queda como antes: meses calculados en el telefono y sin cierre.
+El POST no se reintenta. Docs con lo que hay que acordar con el core.
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  25 +++
+ docs/redesign-v3-backend-gaps.md              |   4 +-
+ lib/features/invoicing/data/books_api.dart    |  87 ++++++++++-
+ .../invoicing/data/books_api_test.dart        | 143 +++++++++++++++++-
+ 4 files changed, 243 insertions(+), 16 deletions(-)
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..d5b9048 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,28 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Cierre del mes en Libros (A4, 19-dic-2026)
++
++La pantalla de Libros ya tenía el aviso de estado, «Lo que declaras», «Cerrar el mes» y la hoja de confirmación; faltaba
++que la app los pidiera. Desde hoy `BooksApi` usa el contrato de períodos que el core ya tiene (`facturador.mjs` del demo
++lo imita), por el gateway y con el RIF del token:
++
++| Llamada | Ruta de la app (gateway) | Ruta del core |
++|---|---|---|
++| Meses del selector, con estado | `GET /api/invoicing/books/periods` | `GET /api/v1/libros/{rif}/periodos` |
++| Lo que se declara en el mes | `GET /api/invoicing/books/periods/{AAAAMM}` | `GET /api/v1/libros/{rif}/periodos/{AAAAMM}` |
++| Cerrar el mes | `POST /api/invoicing/books/periods/{AAAAMM}/close` | `POST /api/v1/libros/{rif}/periodos/{AAAAMM}/cierre` |
++
++- **Sin las rutas publicadas** (404 o 501) la app queda como estaba: los meses se calculan en el teléfono, el resumen sale de
++  los dos libros y no aparece «Cerrar el mes». No hay que esperar al core para subir esto.
++- **Las reglas del cierre son del core**, no de la app: solo un mes terminado (`PERIODO_EN_CURSO`), con movimiento
++  (`PERIODO_SIN_MOVIMIENTO`) y una sola vez (`PERIODO_YA_CERRADO`). La app muestra el `detail` que devuelva.
++- El POST no se reintenta solo (`noRetryFlag`). Lo que se registre después del cierre llega marcado
++  (`posterioresAlCierre`, `requiereSustitutiva`) y la pantalla ya lo muestra.
++- Quién puede cerrar: hoy lo mismo que ver los libros (permiso de ver facturas, A3).
++
++### A confirmar con el core
++1. Que el gateway publique las tres rutas (nombres propuestos arriba) con el JWT de la app.
++2. Si cerrar el mes exige un permiso propio (hoy no) o la firma del contribuyente (hoy no).
++3. Si el mes en curso se puede cerrar (el core responde `PERIODO_EN_CURSO`; la app solo muestra el botón con el mes terminado).
+diff --git a/docs/redesign-v3-backend-gaps.md b/docs/redesign-v3-backend-gaps.md
+index 608b049..b16ed20 100644
+--- a/docs/redesign-v3-backend-gaps.md
++++ b/docs/redesign-v3-backend-gaps.md
+@@ -294,9 +294,9 @@ Plan en `docs/superpowers/plans/2026-11-06-seniatapp2-existing-company.md`.
+ 
+ | Qué falta | Cómo está hoy | Qué se necesita |
+ |---|---|---|
+-| Lista de meses del selector | Se calculan en el teléfono: los 12 meses que terminan en el actual, en hora de Caracas, todos abiertos | Un endpoint de períodos con su estado (abierto o cerrado) si se implementa el cierre |
++| Lista de meses del selector | La app pide `GET /api/invoicing/books/periods` (19/12, A4); si el gateway responde 404 o 501, los calcula en el teléfono: los 12 meses que terminan en el actual, en hora de Caracas, todos abiertos | Publicar en el gateway los períodos (ya existen en el core: `/api/v1/libros/{rif}/periodos`) |
+ | Libro de compras y retenciones | La app ya consume `/libros/compras` y `/retenciones/**` del core por rutas propuestas (`WithholdingPaths`); hasta que el gateway las publique, Compras muestra el error y las retenciones no aparecen | Publicar en el api-gateway `/api/invoicing/books/purchases` y `/api/invoicing/withholdings/**`. Las compras hechas fuera del SNFE y las importaciones siguen sin venir |
+-| «Lo que declaras» y cerrar el mes | Desde el 11/12 la tarjeta sale de los dos libros (débito − créditos deducibles − retenciones, guía del core §6.3), sin el crédito ni las retenciones que quedaron de meses anteriores; el aviso de estado y «Cerrar el mes» no se muestran | Excedentes de meses anteriores (`ajuste…Anteriores`) y cierre del período en el core |
++| «Lo que declaras» y cerrar el mes | Desde el 11/12 la tarjeta sale de los dos libros (débito − créditos deducibles − retenciones, guía del core §6.3), sin el crédito ni las retenciones que quedaron de meses anteriores; el aviso de estado y «Cerrar el mes» no se muestran mientras el gateway no publique `/api/invoicing/books/periods/{AAAAMM}` y `…/close` (19/12, A4: la app ya los consume) | Publicar esas rutas (el core ya tiene `/api/v1/libros/{rif}/periodos/{AAAAMM}` y `…/cierre`) |
+ | PDF del libro | Lo arma el core (`/api/invoicing/books/sales/pdf` y `/purchases/pdf`); la app lo comparte tal cual | Desplegar esas rutas del api-gateway (están en su rama) |
+ | Columnas del formato (tipo de transacción, bloque contribuyente/no contribuyente) | El Excel lleva la adicional partida y el comprobante de retención; el tipo de transacción y el bloque no salen en pantalla ni en el Excel | Ajustar la exportación al formato de contabilidad una vez que tributos confirme los criterios |
+ 
+diff --git a/lib/features/invoicing/data/books_api.dart b/lib/features/invoicing/data/books_api.dart
+index 54db1ef..1a71b17 100644
+--- a/lib/features/invoicing/data/books_api.dart
++++ b/lib/features/invoicing/data/books_api.dart
+@@ -3,6 +3,8 @@ import 'dart:typed_data';
+ import 'package:dio/dio.dart';
+ import 'package:seniat/core/error/failure.dart';
+ import 'package:seniat/core/error/result.dart';
++import 'package:seniat/core/network/retry_interceptor.dart';
++import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
+ import 'package:seniat/features/invoicing/data/dtos/purchases_book_dto.dart';
+ import 'package:seniat/features/invoicing/data/dtos/sales_book_dto.dart';
+ import 'package:seniat/features/invoicing/data/facturador_failure.dart';
+@@ -20,8 +22,11 @@ import 'package:seniat/features/invoicing/domain/entities/book.dart';
+ /// toma del token, no de la ruta. El PDF de cada libro lo arma el core
+ /// (`/api/invoicing/books/<libro>/pdf`; ⚠ en la rama del gateway, pendiente
+ /// de despliegue). Los meses del selector se calculan en el
+-/// telefono; el resumen y el cierre del mes todavia no existen y responden
+-/// `null` o un fallo explicito, sin ir a la red. Faltantes anotados en
++/// telefono mientras el core no publique los periodos. Los periodos, el
++/// resumen del mes y el cierre ([periodsPath]) usan el contrato que el core ya
++/// tiene en `/api/v1/libros/{rif}/periodos`; ⚠ su ruta del gateway todavia
++/// no esta publicada: con 404 o 501 la app vuelve a calcular los meses y
++/// no muestra el cierre. Faltantes anotados en
+ /// `docs/redesign-v3-backend-gaps.md`.
+ class BooksApi implements BooksRepository {
+   /// Crea el repositorio. El cliente ya trae la URL base y la sesion;
+@@ -33,6 +38,15 @@ class BooksApi implements BooksRepository {
+ 
+   static const _salesPath = '/api/invoicing/books/sales';
+ 
++  /// `GET` → `/api/v1/me/libros/periodos`: los meses con su estado.
++  static const periodsPath = '/api/invoicing/books/periods';
++
++  /// `GET` → `/api/v1/me/libros/periodos/{AAAAMM}`: lo que se declara.
++  static String periodPath(String period) => '$periodsPath/$period';
++
++  /// `POST` → `/api/v1/me/libros/periodos/{AAAAMM}/cierre`: cierra el mes.
++  static String closePath(String period) => '${periodPath(period)}/close';
++
+   /// `GET ?periodo=` → `/api/v1/me/libros/ventas.pdf` o `compras.pdf`.
+   static String pdfPath(BookKind kind) => switch (kind) {
+     BookKind.sales => '$_salesPath/pdf',
+@@ -50,8 +64,21 @@ class BooksApi implements BooksRepository {
+   );
+ 
+   @override
+-  Future<Result<List<BookPeriodOption>>> periods(String taxId) =>
+-      Future.value(Success(recentPeriods(_now())));
++  Future<Result<List<BookPeriodOption>>> periods(String taxId) async {
++    final result = await _sendOrNull<List<dynamic>, List<BookPeriodOption>>(
++      () => _dio.get<List<dynamic>>(periodsPath),
++      (body) => [
++        for (final item in body)
++          BookDto.option(Map<String, dynamic>.from(item as Map)),
++      ]..sort((a, b) => b.period.compareTo(a.period)),
++    );
++    return switch (result) {
++      // El core no publica los periodos: los 12 meses del telefono.
++      Success(value: null) => Success(recentPeriods(_now())),
++      Success(:final value?) => Success(value),
++      Error(:final failure) => Error(failure),
++    };
++  }
+ 
+   @override
+   Future<Result<Book?>> book(String taxId, BookKind kind, String period) {
+@@ -77,12 +104,34 @@ class BooksApi implements BooksRepository {
+   }
+ 
+   @override
+-  Future<Result<BookPeriod?>> period(String taxId, String period) =>
+-      Future.value(const Success(null));
++  Future<Result<BookPeriod?>> period(String taxId, String period) {
++    if (!_validPeriod.hasMatch(period)) {
++      return Future.value(const Error(_invalidPeriod));
++    }
++    return _sendOrNull<Map<String, dynamic>, BookPeriod>(
++      () => _dio.get<Map<String, dynamic>>(periodPath(period)),
++      BookDto.period,
++    );
++  }
+ 
+   @override
+-  Future<Result<BookPeriod>> closePeriod(String taxId, String period) =>
+-      Future.value(const Error(_closingUnavailable));
++  Future<Result<BookPeriod>> closePeriod(String taxId, String period) async {
++    if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
++    final result = await _sendOrNull<Map<String, dynamic>, BookPeriod>(
++      () => _dio.post<Map<String, dynamic>>(
++        closePath(period),
++        // Un POST repetido tras un corte ya cerrado respondera
++        // PERIODO_YA_CERRADO, pero el reintento no lo decide la app.
++        options: Options(extra: {RetryInterceptor.noRetryFlag: true}),
++      ),
++      BookDto.period,
++    );
++    return switch (result) {
++      Success(value: null) => const Error(_closingUnavailable),
++      Success(:final value?) => Success(value),
++      Error(:final failure) => Error(failure),
++    };
++  }
+ 
+   @override
+   Future<Result<BookPdfFile>> pdf(BookKind kind, String period) async {
+@@ -114,6 +163,28 @@ class BooksApi implements BooksRepository {
+     }
+   }
+ 
++  /// Como [_send], pero un 404 o 501 (el core no publica la ruta todavia)
++  /// responde `Success(null)` en vez de un fallo.
++  Future<Result<T?>> _sendOrNull<B, T>(
++    Future<Response<B>> Function() request,
++    T Function(B body) parse,
++  ) async {
++    try {
++      final data = (await request()).data;
++      if (data == null) return const Error(UnknownFailure());
++      return Success(parse(data));
++    } on DioException catch (e) {
++      final status = e.response?.statusCode;
++      if (status == 404 || status == 501) return const Success(null);
++      return Error(facturadorFailure(e));
++    } on FormatException catch (e) {
++      return Error(UnknownFailure(cause: e));
++      // ignore: avoid_catching_errors, el JSON malformado no es un bug nuestro
++    } on TypeError catch (e) {
++      return Error(UnknownFailure(cause: e));
++    }
++  }
++
+   Future<Result<T>> _send<B, T>(
+     Future<Response<B>> Function() request,
+     T Function(B body) parse,
+diff --git a/test/features/invoicing/data/books_api_test.dart b/test/features/invoicing/data/books_api_test.dart
+index 8843fe2..3832812 100644
+--- a/test/features/invoicing/data/books_api_test.dart
++++ b/test/features/invoicing/data/books_api_test.dart
+@@ -6,6 +6,7 @@ import 'package:mocktail/mocktail.dart';
+ import 'package:seniat/core/error/failure.dart';
+ import 'package:seniat/core/error/result.dart';
+ import 'package:seniat/core/network/error_interceptor.dart';
++import 'package:seniat/core/network/retry_interceptor.dart';
+ import 'package:seniat/features/invoicing/data/books_api.dart';
+ import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
+ import 'package:seniat/features/invoicing/data/dtos/purchases_book_dto.dart';
+@@ -296,16 +297,147 @@ void main() {
+       expect(book.count, 1);
+     });
+ 
+-    test('el resumen no existe aun y no va a la red', () async {
+-      final period = _valueOf(await api.period(bookTaxIdForTest, '202607'));
+-      final close = await api.closePeriod(bookTaxIdForTest, '202607');
++    DioException notPublished(String path, int status) => DioException(
++      requestOptions: RequestOptions(path: path),
++      type: DioExceptionType.badResponse,
++      response: Response<dynamic>(
++        statusCode: status,
++        requestOptions: RequestOptions(path: path),
++      ),
++    );
++
++    test('el resumen del mes se pide al core', () async {
++      final path = BooksApi.periodPath('202610');
++      when(
++        () => dio.get<Map<String, dynamic>>(path),
++      ).thenAnswer((_) async => _ok(_json('books_period_202610.json'), path));
++
++      final period = _valueOf(await api.period(bookTaxIdForTest, '202610'));
++
++      expect(period!.period, '202610');
++      expect(period.summary.balanceToPay, 2607248);
++    });
++
++    test('sin la ruta del resumen (404) no hay resumen', () async {
++      final path = BooksApi.periodPath('202607');
++      when(
++        () => dio.get<Map<String, dynamic>>(path),
++      ).thenThrow(notPublished(path, 404));
++
++      expect(_valueOf(await api.period(bookTaxIdForTest, '202607')), isNull);
++    });
++
++    test('cerrar el mes hace POST sin reintento y trae lo declarado', () async {
++      final path = BooksApi.closePath('202610');
++      final closed = _json('books_period_202610.json')
++        ..['estado'] = 'CERRADO'
++        ..['cerradoEl'] = '2026-12-19T10:00:00-04:00'
++        ..['declarado'] = _json('books_period_202610.json')['resumen'];
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          path,
++          options: any(named: 'options'),
++        ),
++      ).thenAnswer((_) async => _ok(closed, path));
++
++      final period = _valueOf(
++        await api.closePeriod(bookTaxIdForTest, '202610'),
++      );
++
++      expect(period.state, PeriodState.closed);
++      expect(period.declared!.balanceToPay, 2607248);
++      final options =
++          verify(
++                () => dio.post<Map<String, dynamic>>(
++                  path,
++                  options: captureAny(named: 'options'),
++                ),
++              ).captured.single
++              as Options;
++      expect(options.extra?[RetryInterceptor.noRetryFlag], isTrue);
++    });
++
++    test('cerrar sin la ruta del core (404) avisa que no esta', () async {
++      final path = BooksApi.closePath('202610');
++      when(
++        () => dio.post<Map<String, dynamic>>(
++          path,
++          options: any(named: 'options'),
++        ),
++      ).thenThrow(notPublished(path, 404));
++
++      final close = await api.closePeriod(bookTaxIdForTest, '202610');
++
++      expect((close as Error<BookPeriod>).failure, isA<ValidationFailure>());
++    });
++
++    test('un mes mal escrito no llama al servidor al cerrar', () async {
++      final close = await api.closePeriod(bookTaxIdForTest, '2026-10');
+ 
+-      expect(period, isNull);
+       expect((close as Error<BookPeriod>).failure, isA<ValidationFailure>());
+       verifyZeroInteractions(dio);
+     });
+ 
+-    test('los meses se calculan en hora de Caracas', () async {
++    test('los meses salen del core, el mas reciente primero', () async {
++      when(
++        () => dio.get<List<dynamic>>(BooksApi.periodsPath),
++      ).thenAnswer(
++        (_) async => _ok(<dynamic>[
++          {
++            'periodo': '202609',
++            'estado': 'CERRADO',
++            'terminado': true,
++            'cerradoEl': '2026-10-10T09:00:00-04:00',
++          },
++          {'periodo': '202611', 'estado': 'ABIERTO', 'terminado': true},
++        ], BooksApi.periodsPath),
++      );
++
++      final options = _valueOf(await api.periods(bookTaxIdForTest));
++
++      expect(options.map((o) => o.period), ['202611', '202609']);
++      expect(options.last.state, PeriodState.closed);
++      expect(options.last.closedAt, isNotNull);
++    });
++
++    test(
++      'un cierre de periodo del core con 422 llega con su mensaje',
++      () async {
++        final path = BooksApi.closePath('202612');
++        final request = RequestOptions(path: path);
++        when(
++          () => dio.post<Map<String, dynamic>>(
++            path,
++            options: any(named: 'options'),
++          ),
++        ).thenThrow(
++          DioException(
++            requestOptions: request,
++            type: DioExceptionType.badResponse,
++            response: Response<dynamic>(
++              statusCode: 422,
++              requestOptions: request,
++              data: {
++                'detail': 'El período 12/2026 no ha terminado.',
++                'codigo': 'PERIODO_EN_CURSO',
++              },
++            ),
++          ),
++        );
++
++        final close = await api.closePeriod(bookTaxIdForTest, '202612');
++
++        expect(
++          (close as Error<BookPeriod>).failure.message,
++          contains('no ha terminado'),
++        );
++      },
++    );
++
++    test('sin periodos en el core, los meses se calculan en Caracas', () async {
++      when(() => dio.get<List<dynamic>>(BooksApi.periodsPath)).thenThrow(
++        notPublished(BooksApi.periodsPath, 404),
++      );
+       final caracas = BooksApi(
+         dio,
+         now: () => DateTime.utc(2026, 12, 1, 2),
+@@ -318,7 +450,6 @@ void main() {
+       expect(options.first.ended, isFalse);
+       expect(options[1].period, '202610');
+       expect(options.last.period, '202512');
+-      verifyZeroInteractions(dio);
+     });
+ 
+     test('un mes invalido no llama al servidor', () async {
+-- 
+2.56.1.windows.1
+

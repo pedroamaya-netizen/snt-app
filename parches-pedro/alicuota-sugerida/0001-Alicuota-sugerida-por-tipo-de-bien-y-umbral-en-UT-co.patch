@@ -1,0 +1,722 @@
+From 1f23e6896b90c4b239416926391527de8d3b3b9a Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 00:04:23 -0400
+Subject: [PATCH] Alicuota sugerida por tipo de bien y umbral en UT (como la
+ web y V2)
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  23 ++
+ .../domain/vat_suggestion_logic.dart          | 251 ++++++++++++++++++
+ .../presentation/screens/document_wizard.dart |   1 +
+ .../screens/quick_charge_screen.dart          |   1 +
+ .../widgets/contingency_items_editor.dart     |  15 ++
+ .../widgets/vat_suggestion_box.dart           | 107 ++++++++
+ .../domain/vat_suggestion_logic_test.dart     | 108 ++++++++
+ .../presentation/document_wizard_test.dart    |  73 +++++
+ 8 files changed, 579 insertions(+)
+ create mode 100644 lib/features/invoicing/domain/vat_suggestion_logic.dart
+ create mode 100644 lib/features/invoicing/presentation/widgets/vat_suggestion_box.dart
+ create mode 100644 test/features/invoicing/domain/vat_suggestion_logic_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..c396d75 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,26 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Alícuota sugerida por tipo de bien y UT (19-dic-2026)
++
++Como la web y el prototipo V2: mientras se escribe un ítem, la app **sugiere** la alícuota; nunca la cambia
++por su cuenta.
++
++- **Reglas** (`domain/vat_suggestion_logic.dart`, `vatRules`): referenciales, las mismas de snt-web, a
++  validar con el Equipo Tributario. Relojes y joyas: 16 % + 15 % si el precio **unitario** supera 100 UT
++  (si no, 16 %); vehículos 3.000 UT; motocicletas 1.000 UT; embarcaciones, aeronaves y armas: siempre
++  16 % + 15 %; alimentos de primera necesidad, medicamentos y libros: exentos.
++- **UT:** `taxUnitCents = 4300` (Bs. 43,00), fijo en la app. Lo ideal es que lo publique el core (cambia por
++  providencia). El precio que se compara es el unitario sin IVA, el que escribe el usuario.
++- **`suggestVat(descripcion, precioEnCentimos)`** reconoce el bien por la descripción (sin importar
++  mayúsculas ni acentos, mínimo 3 letras) y devuelve la alícuota y la razón («Relojes: precio unitario mayor
++  a 100 UT (Bs. 4.300,00).»). Sin precio explica el umbral. **`searchVatCategories(texto)`**: buscador
++  predictivo por comienzo de palabra (máx. 4; la coincidencia exacta primero).
++- **Pantalla** (`presentation/widgets/vat_suggestion_box.dart`), bajo el selector de IVA del ítem: aviso
++  verde «Alícuota sugerida: …» si ya está elegida; amarillo con el botón «Usar …» si no; y, si todavía no se
++  reconoce el bien, las categorías como fichas (al tocar una se pone su alícuota y, con la descripción
++  vacía, su nombre). Se activa con `ContingencyItemsEditor(suggestVat: true)` en el asistente de factura y
++  proforma y en Cobrar rápido; no sale en líneas fijas de un despacho ni en la contingencia (la alícuota
++  sale del papel).
++- **Sin cambios en el core.** Pendiente de acordar con Teo y Tributos: validar las reglas y de dónde sale la UT.
+diff --git a/lib/features/invoicing/domain/vat_suggestion_logic.dart b/lib/features/invoicing/domain/vat_suggestion_logic.dart
+new file mode 100644
+index 0000000..b6dc036
+--- /dev/null
++++ b/lib/features/invoicing/domain/vat_suggestion_logic.dart
+@@ -0,0 +1,251 @@
++/// Alicuota sugerida por tipo de bien y por el precio en Unidades
++/// Tributarias (UT), como en la web y el prototipo V2 (18-dic-2026).
++///
++/// Las reglas son **referenciales**: salen de la Ley del IVA (la alicuota
++/// adicional suntuaria, art. 61, y las exenciones de primera necesidad) y
++/// hay que validarlas con el Equipo Tributario; son las mismas de snt-web.
++/// El valor de la UT va fijo en [taxUnitCents] (parametrizable): lo ideal es
++/// que lo publique el core.
++library;
++
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
++
++/// El valor de la Unidad Tributaria en centimos: Bs. 43,00.
++const taxUnitCents = 4300;
++
++/// El minimo de letras para sugerir una alicuota o buscar una categoria.
++const vatSuggestionMinLength = 3;
++
++/// Una regla por tipo de bien.
++class VatRule {
++  /// Crea la regla.
++  const VatRule({
++    required this.category,
++    required this.pattern,
++    required this.rate,
++    required this.keywords,
++    this.thresholdUt,
++    this.below = VatRate.general,
++  });
++
++  /// El nombre de la categoria: «Relojes», «Vehículos».
++  final String category;
++
++  /// Lo que reconoce el bien en la descripcion (sin importar mayusculas).
++  final String pattern;
++
++  /// La alicuota del bien: con [thresholdUt], la de arriba del umbral.
++  final VatRate rate;
++
++  /// Las palabras con que se busca la categoria al escribir.
++  final List<String> keywords;
++
++  /// El umbral del precio **unitario** en UT, o `null` si no hay: el bien
++  /// lleva [rate] siempre.
++  final int? thresholdUt;
++
++  /// La alicuota con el precio igual o menor al umbral.
++  final VatRate below;
++}
++
++/// Las reglas, en el orden en que se prueban.
++const vatRules = <VatRule>[
++  VatRule(
++    category: 'Relojes',
++    pattern: r'\brelo(j|jes)\b',
++    rate: VatRate.additional,
++    thresholdUt: 100,
++    keywords: ['reloj', 'relojes', 'smartwatch'],
++  ),
++  VatRule(
++    category: 'Joyas',
++    pattern:
++        r'\b(joyas?|anillos?|collar(es)?|zarcillos?|diamantes?|esmeraldas?|'
++        r'perlas?|oro de 18|oro 18)\b',
++    rate: VatRate.additional,
++    thresholdUt: 100,
++    keywords: [
++      'joya',
++      'anillo',
++      'collar',
++      'zarcillo',
++      'diamante',
++      'esmeralda',
++      'perla',
++      'oro',
++    ],
++  ),
++  VatRule(
++    category: 'Vehículos',
++    pattern: r'\b(veh[ií]culos?|autom[oó]vil(es)?|camionetas?|r[uú]stico)\b',
++    rate: VatRate.additional,
++    thresholdUt: 3000,
++    keywords: ['vehículo', 'carro', 'automóvil', 'camioneta', 'rústico'],
++  ),
++  VatRule(
++    category: 'Motocicletas',
++    pattern: r'\bmoto(cicleta)?s?\b',
++    rate: VatRate.additional,
++    thresholdUt: 1000,
++    keywords: ['moto', 'motocicleta'],
++  ),
++  VatRule(
++    category: 'Embarcaciones y aeronaves',
++    pattern:
++        r'\b(yates?|lanchas?|veleros?|embarcaci[oó]n|aeronaves?|avionetas?|'
++        r'helic[oó]pteros?)\b',
++    rate: VatRate.additional,
++    keywords: [
++      'yate',
++      'lancha',
++      'velero',
++      'embarcación',
++      'aeronave',
++      'avioneta',
++      'helicóptero',
++    ],
++  ),
++  VatRule(
++    category: 'Armas',
++    pattern: r'\b(armas?|rifles?|pistolas?|escopetas?|rev[oó]lver)\b',
++    rate: VatRate.additional,
++    keywords: ['arma', 'rifle', 'pistola', 'escopeta', 'revólver'],
++  ),
++  VatRule(
++    category: 'Alimentos de primera necesidad',
++    pattern:
++        r'\b(harina|arroz|pasta|leche|huevos?|caraotas|az[uú]car|sal|'
++        r'aceite comestible|pan)\b',
++    rate: VatRate.exempt,
++    keywords: [
++      'harina',
++      'arroz',
++      'pasta',
++      'leche',
++      'huevos',
++      'caraotas',
++      'azúcar',
++      'sal',
++      'aceite',
++      'pan',
++    ],
++  ),
++  VatRule(
++    category: 'Medicamentos',
++    pattern: r'\b(medicamentos?|medicinas?|f[aá]rmacos?|jarabe|tabletas)\b',
++    rate: VatRate.exempt,
++    keywords: ['medicamento', 'medicina', 'fármaco', 'jarabe', 'tabletas'],
++  ),
++  VatRule(
++    category: 'Libros y publicaciones',
++    pattern: r'\b(libros?|revistas?|peri[oó]dicos?)\b',
++    rate: VatRate.exempt,
++    keywords: ['libro', 'revista', 'periódico'],
++  ),
++];
++
++/// La alicuota sugerida y por que.
++class VatSuggestion {
++  /// Crea la sugerencia.
++  const VatSuggestion({
++    required this.rate,
++    required this.reason,
++    required this.category,
++    this.thresholdCents,
++  });
++
++  /// La alicuota que corresponde.
++  final VatRate rate;
++
++  /// La razon, para mostrar: «Relojes: precio unitario mayor a 100 UT
++  /// (Bs. 4.300,00).»
++  final String reason;
++
++  /// La categoria que se reconocio.
++  final String category;
++
++  /// El umbral en bolivares (centimos), o `null` sin umbral.
++  final int? thresholdCents;
++}
++
++/// La alicuota de [rule] con el precio unitario [unitPriceCents]: arriba
++/// del umbral en UT va [VatRule.rate]; igual o debajo, [VatRule.below].
++VatSuggestion suggestionForRule(VatRule rule, int unitPriceCents) {
++  final ut = rule.thresholdUt;
++  if (ut == null) {
++    return VatSuggestion(
++      rate: rule.rate,
++      reason: '${rule.category}.',
++      category: rule.category,
++    );
++  }
++  final threshold = ut * taxUnitCents;
++  final above = unitPriceCents > threshold;
++  final utText = _thousands(ut);
++  final limit = formatCents(threshold);
++  return VatSuggestion(
++    rate: above ? rule.rate : rule.below,
++    category: rule.category,
++    thresholdCents: threshold,
++    reason: unitPriceCents > 0
++        ? '${rule.category}: precio unitario '
++              '${above ? 'mayor' : 'igual o menor'} a $utText UT ($limit).'
++        : '${rule.category}: lleva la alícuota adicional si el precio '
++              'unitario supera $utText UT ($limit).',
++  );
++}
++
++String _thousands(int n) {
++  final s = n.toString();
++  final out = StringBuffer();
++  for (var i = 0; i < s.length; i++) {
++    if (i > 0 && (s.length - i) % 3 == 0) out.write('.');
++    out.write(s[i]);
++  }
++  return out.toString();
++}
++
++/// La sugerencia para la [description] escrita y el precio unitario (sin
++/// IVA, en centimos), o `null` si no se reconoce el bien.
++VatSuggestion? suggestVat(String description, int unitPriceCents) {
++  final text = description.trim();
++  if (text.length < vatSuggestionMinLength) return null;
++  for (final rule in vatRules) {
++    if (RegExp(
++      rule.pattern,
++      caseSensitive: false,
++      unicode: true,
++    ).hasMatch(text)) {
++      return suggestionForRule(rule, unitPriceCents);
++    }
++  }
++  return null;
++}
++
++/// Las categorias que coinciden con lo que se escribe (por el comienzo de
++/// una palabra), hasta [max]; la coincidencia exacta y la que empieza el
++/// texto van primero. Con menos de 2 letras, ninguna.
++List<VatRule> searchVatCategories(String text, {int max = 4}) {
++  final query = foldText(text).trim();
++  if (query.length < 2) return const [];
++  final found = <(VatRule, bool, bool, int)>[];
++  for (final rule in vatRules) {
++    for (final name in [rule.category, ...rule.keywords]) {
++      final folded = foldText(name);
++      final words = folded.split(RegExp('[^a-z0-9]+'));
++      final index = folded.indexOf(query);
++      if (words.any((w) => w.startsWith(query)) || index >= 0) {
++        found.add((rule, folded == query, index == 0, found.length));
++        break;
++      }
++    }
++  }
++  found.sort((a, b) {
++    if (a.$2 != b.$2) return a.$2 ? -1 : 1;
++    if (a.$3 != b.$3) return a.$3 ? -1 : 1;
++    return a.$4.compareTo(b.$4);
++  });
++  return [for (final f in found.take(max)) f.$1];
++}
+diff --git a/lib/features/invoicing/presentation/screens/document_wizard.dart b/lib/features/invoicing/presentation/screens/document_wizard.dart
+index 2f4f730..26bf6be 100644
+--- a/lib/features/invoicing/presentation/screens/document_wizard.dart
++++ b/lib/features/invoicing/presentation/screens/document_wizard.dart
+@@ -1140,6 +1140,7 @@ class _DocumentWizardState extends ConsumerState<DocumentWizard>
+       showErrors: _showErrors,
+       addLabel: 'Otro producto',
+       documentStyle: true,
++      suggestVat: true,
+       fixedLines: _fixedLines,
+       catalog: watchItemsCatalog(),
+       onChanged: (_) => setState(() {}),
+diff --git a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+index 8c4c99a..2bdbd46 100644
+--- a/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
++++ b/lib/features/invoicing/presentation/screens/quick_charge_screen.dart
+@@ -689,6 +689,7 @@ class _QuickChargeScreenState extends ConsumerState<QuickChargeScreen>
+           showErrors: false,
+           addLabel: 'Agregar otro ítem',
+           quickStyle: true,
++          suggestVat: true,
+           catalog: watchItemsCatalog(),
+           onChanged: (_) => setState(() {}),
+           onAdd: () => setState(() => _drafts.add(_newDraft())),
+diff --git a/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart b/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
+index 11c2694..4f973cb 100644
+--- a/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
++++ b/lib/features/invoicing/presentation/widgets/contingency_items_editor.dart
+@@ -18,6 +18,7 @@ import 'package:seniat/features/invoicing/presentation/widgets/catalog_item_supp
+ import 'package:seniat/features/invoicing/presentation/widgets/contingency_money_field.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/quantity_stepper.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/side_by_side.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/vat_suggestion_box.dart';
+ 
+ /// Un item en edicion: sus controladores y su alicuota.
+ ///
+@@ -129,6 +130,7 @@ class ContingencyItemsEditor extends StatelessWidget {
+     this.itemTitle = _defaultTitle,
+     this.catalog,
+     this.fixedLines = false,
++    this.suggestVat = false,
+   });
+ 
+   static String _defaultTitle(int index) => 'Ítem ${index + 1}';
+@@ -159,6 +161,11 @@ class ContingencyItemsEditor extends StatelessWidget {
+   /// si. Solo con [documentStyle]; no ofrece el catalogo.
+   final bool fixedLines;
+ 
++  /// Sugiere la alicuota segun lo que se escribe y el precio (18/12): un
++  /// aviso «Alícuota sugerida» y las categorias. Solo con [documentStyle] o
++  /// [quickStyle] y sin [fixedLines]; la contingencia no lo usa.
++  final bool suggestVat;
++
+   /// Las filas.
+   final List<ContingencyItemDraft> items;
+ 
+@@ -207,6 +214,8 @@ class ContingencyItemsEditor extends StatelessWidget {
+             documentStyle: documentStyle,
+             fixedLines: fixedLines,
+             quickStyle: quickStyle,
++            suggestVat:
++                suggestVat && !fixedLines && (documentStyle || quickStyle),
+             rates: _rates,
+             catalog: catalog,
+             title: itemTitle(i),
+@@ -307,6 +316,7 @@ class _ItemCard extends StatelessWidget {
+     required this.documentStyle,
+     required this.fixedLines,
+     required this.quickStyle,
++    required this.suggestVat,
+     required this.rates,
+     required this.catalog,
+     required this.title,
+@@ -322,6 +332,7 @@ class _ItemCard extends StatelessWidget {
+   final bool documentStyle;
+   final bool fixedLines;
+   final bool quickStyle;
++  final bool suggestVat;
+   final List<VatRate> rates;
+   final ItemsCatalog? catalog;
+   final String title;
+@@ -435,6 +446,8 @@ class _ItemCard extends StatelessWidget {
+       onChanged: (_) => onChanged(),
+     ),
+     _vatChoice,
++    if (suggestVat)
++      VatSuggestionBox(item: item, index: index, onChanged: onChanged),
+   ];
+ 
+   Widget get _vatChoice => Column(
+@@ -514,6 +527,8 @@ class _ItemCard extends StatelessWidget {
+     // Segmentado y no lista (30/11): las cuatro alicuotas a la vista, como
+     // en «Facturar con QR».
+     _vatChoice,
++    if (suggestVat)
++      VatSuggestionBox(item: item, index: index, onChanged: onChanged),
+     const Divider(height: 1, color: AppColors.border),
+     Row(
+       children: [
+diff --git a/lib/features/invoicing/presentation/widgets/vat_suggestion_box.dart b/lib/features/invoicing/presentation/widgets/vat_suggestion_box.dart
+new file mode 100644
+index 0000000..f7b1079
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/vat_suggestion_box.dart
+@@ -0,0 +1,107 @@
++import 'package:flutter/material.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/info_banner.dart';
++import 'package:seniat/features/invoicing/domain/vat_suggestion_logic.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/contingency_items_editor.dart';
++
++/// La alicuota sugerida de un item (18/12), como en la web: segun lo que se
++/// escribe en la descripcion y el precio unitario en UT.
++///
++/// - Si la descripcion es de un bien conocido, un aviso «Alícuota sugerida»
++///   con la razon: verde si ya esta elegida, amarillo con «Usar …» si no.
++/// - Si todavia no se reconoce, las categorias que empiezan como lo escrito,
++///   para elegir una (pone su alicuota y, sin descripcion, su nombre).
++///
++/// Solo sugiere: nunca cambia la alicuota por su cuenta. No sale en las
++/// lineas fijas de un despacho ni en la contingencia (la alicuota sale del
++/// papel).
++class VatSuggestionBox extends StatelessWidget {
++  /// Crea el bloque del item [index].
++  const VatSuggestionBox({
++    required this.item,
++    required this.index,
++    required this.onChanged,
++    super.key,
++  });
++
++  /// El item.
++  final ContingencyItemDraft item;
++
++  /// Su posicion (desde 0), para las llaves.
++  final int index;
++
++  /// Algo cambio: se redibuja el editor.
++  final VoidCallback onChanged;
++
++  @override
++  Widget build(BuildContext context) {
++    final suggestion = suggestVat(item.description.text, item.priceCents);
++    if (suggestion != null) return _notice(suggestion);
++    final categories = searchVatCategories(item.description.text);
++    if (categories.isEmpty) return const SizedBox.shrink();
++    return Wrap(
++      key: Key('vat_categories_$index'),
++      spacing: AppSpacing.xs,
++      runSpacing: AppSpacing.xs,
++      children: [
++        for (final (i, rule) in categories.indexed)
++          ActionChip(
++            key: Key('vat_category_${index}_$i'),
++            label: Text(
++              '${rule.category} · ${rule.rate.label}',
++              style: AppTypography.cardDescription,
++            ),
++            onPressed: () => _useCategory(rule),
++          ),
++      ],
++    );
++  }
++
++  Widget _notice(VatSuggestion suggestion) {
++    final same = suggestion.rate == item.vat;
++    final title = Text(
++      'Alícuota sugerida: ${suggestion.rate.label}.',
++      style: AppTypography.dataValue,
++    );
++    final body = Text(
++      same
++          ? '${suggestion.reason} Ya la tienes seleccionada.'
++          : suggestion.reason,
++    );
++    final child = Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      spacing: AppSpacing.xs,
++      children: [
++        title,
++        body,
++        if (!same)
++          Align(
++            alignment: Alignment.centerLeft,
++            child: AppButton.secondary(
++              key: Key('vat_suggestion_use_$index'),
++              label: 'Usar ${suggestion.rate.label}',
++              size: AppButtonSize.sm,
++              expanded: false,
++              onPressed: () {
++                item.vat = suggestion.rate;
++                onChanged();
++              },
++            ),
++          ),
++      ],
++    );
++    return same
++        ? InfoBanner.success(key: Key('vat_suggestion_$index'), child: child)
++        : InfoBanner.warning(key: Key('vat_suggestion_$index'), child: child);
++  }
++
++  void _useCategory(VatRule rule) {
++    item.vat = suggestionForRule(rule, item.priceCents).rate;
++    if (item.description.text.trim().isEmpty) {
++      item.description.text = rule.category;
++    }
++    onChanged();
++  }
++}
+diff --git a/test/features/invoicing/domain/vat_suggestion_logic_test.dart b/test/features/invoicing/domain/vat_suggestion_logic_test.dart
+new file mode 100644
+index 0000000..205d625
+--- /dev/null
++++ b/test/features/invoicing/domain/vat_suggestion_logic_test.dart
+@@ -0,0 +1,108 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/vat_suggestion_logic.dart';
++
++void main() {
++  group('suggestVat', () {
++    test('a watch over 100 UT (Bs. 4.300) is 16 % + 15 %', () {
++      final s = suggestVat('Reloj de pulsera', 430001)!;
++
++      expect(s.rate, VatRate.additional);
++      expect(s.category, 'Relojes');
++      expect(s.thresholdCents, 430000);
++      expect(
++        s.reason,
++        'Relojes: precio unitario mayor a 100 UT (Bs. 4.300,00).',
++      );
++    });
++
++    test('exactly at the threshold or below it is the general 16 %', () {
++      final at = suggestVat('Reloj', 430000)!;
++      final below = suggestVat('Reloj', 5000)!;
++
++      expect(at.rate, VatRate.general);
++      expect(at.reason, contains('igual o menor a 100 UT'));
++      expect(below.rate, VatRate.general);
++    });
++
++    test('without a price it explains the threshold', () {
++      final s = suggestVat('Joyas de oro', 0)!;
++
++      expect(s.rate, VatRate.general);
++      expect(
++        s.reason,
++        'Joyas: lleva la alícuota adicional si el precio unitario supera '
++        '100 UT (Bs. 4.300,00).',
++      );
++    });
++
++    test('vehicles 3.000 UT and motorcycles 1.000 UT', () {
++      // 3.000 UT = Bs. 129.000; 1.000 UT = Bs. 43.000.
++      expect(suggestVat('Camioneta', 12900001)!.rate, VatRate.additional);
++      expect(suggestVat('Camioneta', 12900000)!.rate, VatRate.general);
++      expect(suggestVat('Moto 150cc', 4300001)!.rate, VatRate.additional);
++      expect(suggestVat('Motocicleta', 4300000)!.rate, VatRate.general);
++      expect(suggestVat('Vehículo', 1)!.reason, contains('3.000 UT'));
++    });
++
++    test('boats, aircraft and weapons are always 16 % + 15 %', () {
++      for (final text in ['Yate', 'Lancha rápida', 'Avioneta', 'Rifle']) {
++        final s = suggestVat(text, 100)!;
++        expect(s.rate, VatRate.additional, reason: text);
++        expect(s.thresholdCents, isNull);
++        expect(s.reason, '${s.category}.');
++      }
++    });
++
++    test('food, medicine and books are exempt', () {
++      expect(suggestVat('Harina de maíz', 1000)!.rate, VatRate.exempt);
++      expect(suggestVat('Arroz', 1000)!.rate, VatRate.exempt);
++      expect(suggestVat('Medicamentos varios', 1000)!.rate, VatRate.exempt);
++      expect(suggestVat('Libro de cuentos', 1000)!.rate, VatRate.exempt);
++      expect(suggestVat('Libros', 1000)!.category, 'Libros y publicaciones');
++    });
++
++    test('accents and case do not matter', () {
++      expect(suggestVat('AUTOMÓVIL', 1)!.category, 'Vehículos');
++      expect(suggestVat('automovil', 1)!.category, 'Vehículos');
++      expect(suggestVat('Azúcar refinada', 1)!.rate, VatRate.exempt);
++    });
++
++    test('an unknown good, or fewer than 3 letters, gives nothing', () {
++      expect(suggestVat('Consultoría', 1000), isNull);
++      expect(suggestVat('Re', 1000), isNull);
++      expect(suggestVat('  ', 1000), isNull);
++      // «relojería» no es la palabra reloj.
++      expect(suggestVat('Relojería', 1000), isNull);
++    });
++  });
++
++  group('searchVatCategories', () {
++    test('finds by the start of a word, and ignores 1 letter', () {
++      expect(searchVatCategories('r'), isEmpty);
++      final r = searchVatCategories('rel');
++      expect(r.first.category, 'Relojes');
++      expect(searchVatCategories('veh').single.category, 'Vehículos');
++    });
++
++    test('the exact match goes first and the list is capped', () {
++      final found = searchVatCategories('ar', max: 2);
++      expect(found.length, lessThanOrEqualTo(2));
++      expect(searchVatCategories('arma').first.category, 'Armas');
++    });
++
++    test('without accents it still finds', () {
++      expect(searchVatCategories('automo').single.category, 'Vehículos');
++      expect(
++        searchVatCategories('helico').single.category,
++        'Embarcaciones y aeronaves',
++      );
++    });
++
++    test('suggestionForRule gives the rate of a chosen category', () {
++      final watch = vatRules.firstWhere((r) => r.category == 'Relojes');
++      expect(suggestionForRule(watch, 1).rate, VatRate.general);
++      expect(suggestionForRule(watch, 999999).rate, VatRate.additional);
++    });
++  });
++}
+diff --git a/test/features/invoicing/presentation/document_wizard_test.dart b/test/features/invoicing/presentation/document_wizard_test.dart
+index 30884e2..203e90c 100644
+--- a/test/features/invoicing/presentation/document_wizard_test.dart
++++ b/test/features/invoicing/presentation/document_wizard_test.dart
+@@ -2062,6 +2062,79 @@ void main() {
+     });
+   });
+ 
++  group('alicuota sugerida (18/12)', () {
++    testWidgets('a watch over 100 UT suggests 16 % + 15 % and it is used', (
++      tester,
++    ) async {
++      await _pump(tester);
++      await _toStep2(tester);
++      await _enter(tester, 'contingency_item_description_0', 'Reloj');
++      await _enter(tester, 'contingency_item_price_0', '500000');
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('vat_suggestion_0')), findsOneWidget);
++      expect(find.text('Alícuota sugerida: 16 % + 15 %.'), findsOneWidget);
++      expect(
++        find.textContaining('mayor a 100 UT (Bs. 4.300,00)'),
++        findsOneWidget,
++      );
++
++      await _tap(tester, 'vat_suggestion_use_0');
++
++      // Ya elegida: el aviso queda en verde, sin boton.
++      expect(find.text('Alícuota sugerida: 16 % + 15 %.'), findsOneWidget);
++      expect(find.byKey(const Key('vat_suggestion_use_0')), findsNothing);
++      expect(find.textContaining('Ya la tienes seleccionada.'), findsOneWidget);
++    });
++
++    testWidgets('a cheap watch suggests the general rate', (tester) async {
++      await _pump(tester);
++      await _toStep2(tester);
++      await _enter(tester, 'contingency_item_description_0', 'Reloj');
++      await _enter(tester, 'contingency_item_price_0', '5000');
++      await tester.pumpAndSettle();
++
++      // 16 % ya viene elegida por omision.
++      expect(find.text('Alícuota sugerida: 16 %.'), findsOneWidget);
++      expect(find.byKey(const Key('vat_suggestion_use_0')), findsNothing);
++    });
++
++    testWidgets('while typing, categories are offered and one is chosen', (
++      tester,
++    ) async {
++      await _pump(tester);
++      await _toStep2(tester);
++      await _enter(tester, 'contingency_item_description_0', 'veh');
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('vat_categories_0')), findsOneWidget);
++      await _tap(tester, 'vat_category_0_0');
++
++      expect(
++        tester
++            .widget<TextField>(
++              find.descendant(
++                of: find.byKey(const Key('contingency_item_description_0')),
++                matching: find.byType(TextField),
++              ),
++            )
++            .controller!
++            .text,
++        'veh',
++      );
++    });
++
++    testWidgets('an unknown good shows nothing', (tester) async {
++      await _pump(tester);
++      await _toStep2(tester);
++      await _enter(tester, 'contingency_item_description_0', 'Consultoría');
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('vat_suggestion_0')), findsNothing);
++      expect(find.byKey(const Key('vat_categories_0')), findsNothing);
++    });
++  });
++
+   group('responsive', () {
+     testWidgets('step 1 with the scan link fits 320px at 160% text', (
+       tester,
+-- 
+2.56.1.windows.1
+

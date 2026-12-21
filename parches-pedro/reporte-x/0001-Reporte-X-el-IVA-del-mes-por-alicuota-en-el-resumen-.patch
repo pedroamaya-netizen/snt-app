@@ -1,0 +1,720 @@
+From b4d9dcb861dcd177f227700b0127445a35ea3f07 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 00:10:52 -0400
+Subject: [PATCH] Reporte X: el IVA del mes por alicuota en el resumen de
+ Facturacion
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  20 +++
+ .../domain/invoicing_home_logic.dart          | 131 ++++++++++++++
+ .../widgets/month_summary_card.dart           | 163 +++++++++++++++++-
+ .../domain/invoicing_home_logic_test.dart     | 130 ++++++++++++++
+ .../presentation/month_summary_card_test.dart | 137 +++++++++++++++
+ 5 files changed, 575 insertions(+), 6 deletions(-)
+ create mode 100644 test/features/invoicing/presentation/month_summary_card_test.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..291c5da 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,23 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Reporte X: el IVA del mes por alícuota (19-dic-2026)
++
++Como la web y V2. El resumen del mes de Facturación (`MonthSummaryCard`) tiene, plegado detrás de «Ver el IVA
++por alícuota», el **Reporte X**: una lectura del período (no cierra ni reinicia contadores) con el IVA
++**separado por alícuota**, no en un solo número.
++
++- **Cálculo** (`domain/invoicing_home_logic.dart`, `rateReportOf`, que usa `summarizeMonth`): con los
++  mismos documentos fiscales ya cargados, sin llamar al core. Por alícuota, la base y el IVA con el signo de
++  cada documento (la nota de crédito resta, la de débito suma; una factura anulada sigue contando y la nota
++  que la anula la compensa, como el total facturado). Solo salen las alícuotas con movimiento: Exento
++  (base, sin IVA), 8 %, 16 % y 16 % + 15 % adicional, esta con su IVA partido «del 16 %» y «del 15 %
++  adicional» (`additionalVatSplit`, repartido por documento).
++- **`MonthSummary`** suma `rateRows`, `invoiceCount`, `creditNoteCount`, `debitNoteCount` e `igtfCents`.
++- **Pantalla:** tras las filas por alícuota, «IVA del período» (= `vatCents`), «Facturas · NC · ND» e «IGTF
++  percibido» (solo si hay). Sin movimiento no sale el enlace.
++- **Pendiente con Tributos:** el 28/11 se quitó el IVA de esta tarjeta porque faltaba confirmar si va en esta
++  vista y si se desglosa por alícuota; esto lo devuelve desglosado, como la web. Si no lo confirman, se
++  quita el enlace (el cálculo queda).
++- **Sin cambios en el core.**
+diff --git a/lib/features/invoicing/domain/invoicing_home_logic.dart b/lib/features/invoicing/domain/invoicing_home_logic.dart
+index a6e5a7d..dc0a513 100644
+--- a/lib/features/invoicing/domain/invoicing_home_logic.dart
++++ b/lib/features/invoicing/domain/invoicing_home_logic.dart
+@@ -1,3 +1,5 @@
++import 'package:seniat/features/invoicing/domain/document_totals_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_status.dart';
+ 
+@@ -31,6 +33,41 @@ const _countWords = [
+   'diez',
+ ];
+ 
++/// Una alicuota del Reporte X (18/12): la base y el IVA del periodo, con el
++/// signo de cada documento (la nota de credito resta).
++class RateReportRow {
++  /// Crea la fila.
++  const RateReportRow({
++    required this.rate,
++    required this.baseCents,
++    required this.vatCents,
++    this.generalVatCents = 0,
++    this.extraVatCents = 0,
++  });
++
++  /// La alicuota.
++  final VatRate rate;
++
++  /// La base imponible; en exento, el monto exento.
++  final int baseCents;
++
++  /// El IVA de la alicuota; cero en exento.
++  final int vatCents;
++
++  /// Solo en la adicional: la parte del 16 % ([additionalVatSplit]).
++  final int generalVatCents;
++
++  /// Solo en la adicional: la parte del 15 % adicional.
++  final int extraVatCents;
++
++  /// El rotulo: «Exento», «8 %», «16 %», «16 % + 15 % adicional».
++  String get label => switch (rate) {
++    VatRate.exempt => 'Exento',
++    VatRate.additional => '16 % + 15 % adicional',
++    _ => rate.label,
++  };
++}
++
+ /// Resumen de un mes de facturacion.
+ class MonthSummary {
+   /// Crea el resumen.
+@@ -41,6 +78,11 @@ class MonthSummary {
+     required this.billedCents,
+     required this.vatCents,
+     required this.isFallback,
++    this.rateRows = const [],
++    this.invoiceCount = 0,
++    this.creditNoteCount = 0,
++    this.debitNoteCount = 0,
++    this.igtfCents = 0,
+   });
+ 
+   /// Año del periodo (hora de Caracas).
+@@ -58,6 +100,23 @@ class MonthSummary {
+   /// IVA cobrado en centimos, con el mismo signo que el total.
+   final int vatCents;
+ 
++  /// El Reporte X (18/12): la base y el IVA por alicuota, de la exenta a la
++  /// adicional, solo las que tuvieron movimiento. El IVA va separado por
++  /// alicuota, no en un solo numero.
++  final List<RateReportRow> rateRows;
++
++  /// Facturas del periodo.
++  final int invoiceCount;
++
++  /// Notas de credito del periodo.
++  final int creditNoteCount;
++
++  /// Notas de debito del periodo.
++  final int debitNoteCount;
++
++  /// IGTF percibido en el periodo, con el signo del documento.
++  final int igtfCents;
++
+   /// Si el periodo no es el mes en curso: el mes en curso aun no tiene
+   /// facturas y se muestra el ultimo que si.
+   final bool isFallback;
+@@ -70,6 +129,66 @@ class MonthSummary {
+ int signedTotalCents(FiscalDocument d) =>
+     d.type == FiscalDocumentType.creditNote ? -d.totals.total : d.totals.total;
+ 
++int _sign(FiscalDocument d) => d.type == FiscalDocumentType.creditNote ? -1 : 1;
++
++/// El Reporte X de [docs] (documentos fiscales del periodo): la base y el
++/// IVA por alicuota, con el signo de cada documento (la nota de credito
++/// resta, la de debito suma). La adicional lleva su IVA partido en 16 % y
++/// 15 %, repartido por documento como lo muestra su resumen. Solo salen las
++/// alicuotas con movimiento.
++List<RateReportRow> rateReportOf(List<FiscalDocument> docs) {
++  var exempt = 0;
++  var reducedBase = 0;
++  var reducedVat = 0;
++  var generalBase = 0;
++  var generalVat = 0;
++  var additionalBase = 0;
++  var additionalVat = 0;
++  var additionalGeneral = 0;
++  var additionalExtra = 0;
++  for (final d in docs) {
++    final s = _sign(d);
++    final t = d.totals;
++    exempt += s * t.exempt;
++    reducedBase += s * t.reducedBase;
++    reducedVat += s * t.reducedVat;
++    generalBase += s * t.generalBase;
++    generalVat += s * t.generalVat;
++    additionalBase += s * t.additionalBase;
++    additionalVat += s * t.additionalVat;
++    final (general, extra) = additionalVatSplit(
++      t.additionalBase,
++      t.additionalVat,
++    );
++    additionalGeneral += s * general;
++    additionalExtra += s * extra;
++  }
++  return [
++    if (exempt != 0)
++      RateReportRow(rate: VatRate.exempt, baseCents: exempt, vatCents: 0),
++    if (reducedBase != 0 || reducedVat != 0)
++      RateReportRow(
++        rate: VatRate.reduced,
++        baseCents: reducedBase,
++        vatCents: reducedVat,
++      ),
++    if (generalBase != 0 || generalVat != 0)
++      RateReportRow(
++        rate: VatRate.general,
++        baseCents: generalBase,
++        vatCents: generalVat,
++      ),
++    if (additionalBase != 0 || additionalVat != 0)
++      RateReportRow(
++        rate: VatRate.additional,
++        baseCents: additionalBase,
++        vatCents: additionalVat,
++        generalVatCents: additionalGeneral,
++        extraVatCents: additionalExtra,
++      ),
++  ];
++}
++
+ int _signedVatCents(FiscalDocument d) => d.type == FiscalDocumentType.creditNote
+     ? -d.totals.totalVat
+     : d.totals.totalVat;
+@@ -103,7 +222,19 @@ MonthSummary summarizeMonth(List<FiscalDocument> issued, DateTime now) {
+     fallback = true;
+   }
+   final ofMonth = fiscal.where((d) => inMonth(d, period)).toList();
++  final report = rateReportOf(ofMonth);
+   return MonthSummary(
++    rateRows: report,
++    invoiceCount: ofMonth
++        .where((d) => d.type == FiscalDocumentType.invoice)
++        .length,
++    creditNoteCount: ofMonth
++        .where((d) => d.type == FiscalDocumentType.creditNote)
++        .length,
++    debitNoteCount: ofMonth
++        .where((d) => d.type == FiscalDocumentType.debitNote)
++        .length,
++    igtfCents: ofMonth.fold(0, (sum, d) => sum + _sign(d) * d.totals.igtf),
+     year: period.year,
+     month: period.month,
+     documentCount: ofMonth.length,
+diff --git a/lib/features/invoicing/presentation/widgets/month_summary_card.dart b/lib/features/invoicing/presentation/widgets/month_summary_card.dart
+index 60e20cc..c224d30 100644
+--- a/lib/features/invoicing/presentation/widgets/month_summary_card.dart
++++ b/lib/features/invoicing/presentation/widgets/month_summary_card.dart
+@@ -2,26 +2,38 @@ import 'package:flutter/material.dart';
+ import 'package:seniat/core/theme/app_colors.dart';
+ import 'package:seniat/core/theme/app_spacing.dart';
+ import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
+ import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/app_text_link.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/bolivares_amount.dart';
+ 
+-/// Resumen del mes: cuantos documentos y lo facturado.
+-///
+-/// El IVA cobrado no se muestra (28/11): falta que tributos confirme si va en
+-/// esta vista y si se desglosa por alicuota. `MonthSummary.vatCents` se sigue
+-/// calculando para cuando vuelva.
++/// Resumen del mes: cuantos documentos y lo facturado, y el **Reporte X**
++/// (18/12, como la web y V2): el IVA del periodo desglosado por alicuota, no
++/// en un solo numero, con la base de cada una. Es una lectura del periodo: no
++/// cierra ni reinicia contadores. Va plegado detras de «Ver el IVA por
++/// alícuota» para no alargar la pantalla.
+ ///
+ /// Un monto por fila: las cifras completas nunca se parten ni se salen de la
+ /// tarjeta. Con [MonthSummary.isFallback] avisa que el mes en curso aun no
+ /// tiene facturas y que se muestra el ultimo que si.
+-class MonthSummaryCard extends StatelessWidget {
++class MonthSummaryCard extends StatefulWidget {
+   /// Crea la tarjeta.
+   const MonthSummaryCard({required this.summary, super.key});
+ 
+   /// Lo que se resume.
+   final MonthSummary summary;
+ 
++  @override
++  State<MonthSummaryCard> createState() => _MonthSummaryCardState();
++}
++
++class _MonthSummaryCardState extends State<MonthSummaryCard> {
++  bool _open = false;
++
++  MonthSummary get summary => widget.summary;
++
+   @override
+   Widget build(BuildContext context) {
+     final titleStyle = Theme.of(context).textTheme.titleMedium;
+@@ -59,6 +71,27 @@ class MonthSummaryCard extends StatelessWidget {
+                 style: AppTypography.sectionTitle,
+               ),
+             ),
++            if (summary.rateRows.isNotEmpty) ...[
++              const _Divider(),
++              Padding(
++                padding: const EdgeInsets.symmetric(
++                  horizontal: AppSpacing.md,
++                  vertical: AppSpacing.xs,
++                ),
++                child: Align(
++                  alignment: Alignment.centerLeft,
++                  child: AppTextLink(
++                    key: const Key('report_x_toggle'),
++                    label: _open
++                        ? 'Ocultar el IVA por alícuota'
++                        : 'Ver el IVA por alícuota',
++                    icon: LucideIcons.chevronDown,
++                    onPressed: () => setState(() => _open = !_open),
++                  ),
++                ),
++              ),
++              if (_open) _ReportX(summary: summary),
++            ],
+             if (summary.isFallback) ...[
+               const _Divider(),
+               const Padding(
+@@ -79,6 +112,123 @@ class MonthSummaryCard extends StatelessWidget {
+   }
+ }
+ 
++/// El Reporte X: por alicuota, la base y el IVA; luego el IVA del periodo,
++/// los documentos y el IGTF percibido.
++class _ReportX extends StatelessWidget {
++  const _ReportX({required this.summary});
++
++  final MonthSummary summary;
++
++  @override
++  Widget build(BuildContext context) {
++    return Column(
++      key: const Key('report_x'),
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      children: [
++        const Padding(
++          padding: EdgeInsets.fromLTRB(
++            AppSpacing.md,
++            0,
++            AppSpacing.md,
++            AppSpacing.xs,
++          ),
++          child: Text(
++            'Lectura del período: no cierra ni reinicia contadores. El IVA '
++            'va separado por alícuota.',
++            style: AppTypography.cardDescription,
++          ),
++        ),
++        for (final row in summary.rateRows) ...[
++          const _Divider(),
++          _Line(
++            start: Text(row.label, style: AppTypography.dataValue),
++            end: const SizedBox.shrink(),
++          ),
++          _Line(
++            padding: _rowPadding,
++            start: const Text('Base', style: AppTypography.dataLabel),
++            end: BolivaresAmount(
++              cents: row.baseCents,
++              style: AppTypography.dataValue,
++            ),
++          ),
++          if (row.rate != VatRate.exempt)
++            _Line(
++              key: Key('report_x_vat_${row.rate.code}'),
++              padding: _rowPadding,
++              start: const Text('IVA', style: AppTypography.dataLabel),
++              end: BolivaresAmount(
++                cents: row.vatCents,
++                style: AppTypography.dataValue,
++              ),
++            ),
++          if (row.rate == VatRate.additional) ...[
++            _Line(
++              padding: _rowPadding,
++              start: const Text(
++                'del 16 %',
++                style: AppTypography.cardDescription,
++              ),
++              end: BolivaresAmount(
++                cents: row.generalVatCents,
++                style: AppTypography.cardDescription,
++              ),
++            ),
++            _Line(
++              padding: _rowPadding,
++              start: const Text(
++                'del 15 % adicional',
++                style: AppTypography.cardDescription,
++              ),
++              end: BolivaresAmount(
++                cents: row.extraVatCents,
++                style: AppTypography.cardDescription,
++              ),
++            ),
++          ],
++        ],
++        const _Divider(),
++        _Line(
++          start: const Text('IVA del período', style: AppTypography.dataValue),
++          end: BolivaresAmount(
++            key: const Key('report_x_vat_total'),
++            cents: summary.vatCents,
++            style: AppTypography.sectionTitle,
++          ),
++        ),
++        _Line(
++          padding: _rowPadding,
++          start: const Text(
++            'Facturas · NC · ND',
++            style: AppTypography.dataLabel,
++          ),
++          end: Text(
++            '${summary.invoiceCount} · ${summary.creditNoteCount} · '
++            '${summary.debitNoteCount}',
++            key: const Key('report_x_counts'),
++            style: AppTypography.dataValue,
++          ),
++        ),
++        if (summary.igtfCents != 0)
++          _Line(
++            padding: _rowPadding,
++            start: const Text('IGTF percibido', style: AppTypography.dataLabel),
++            end: BolivaresAmount(
++              cents: summary.igtfCents,
++              style: AppTypography.dataValue,
++            ),
++          ),
++        const SizedBox(height: AppSpacing.xs),
++      ],
++    );
++  }
++
++  static const _rowPadding = EdgeInsets.symmetric(
++    horizontal: AppSpacing.md,
++    vertical: AppSpacing.xxs,
++  );
++}
++
+ class _Divider extends StatelessWidget {
+   const _Divider();
+ 
+@@ -93,6 +243,7 @@ class _Line extends StatelessWidget {
+   const _Line({
+     required this.start,
+     required this.end,
++    super.key,
+     this.padding = const EdgeInsets.symmetric(
+       horizontal: AppSpacing.md,
+       vertical: AppSpacing.sm,
+diff --git a/test/features/invoicing/domain/invoicing_home_logic_test.dart b/test/features/invoicing/domain/invoicing_home_logic_test.dart
+index 3b9aba0..64ee5db 100644
+--- a/test/features/invoicing/domain/invoicing_home_logic_test.dart
++++ b/test/features/invoicing/domain/invoicing_home_logic_test.dart
+@@ -1,4 +1,5 @@
+ import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
+ import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
+ import 'package:seniat/features/invoicing/domain/entities/withholding_status.dart';
+ import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
+@@ -110,6 +111,135 @@ void main() {
+     });
+   });
+ 
++  group('Reporte X (18/12)', () {
++    FiscalDocument doc(
++      String id, {
++      FiscalDocumentType type = FiscalDocumentType.invoice,
++      int exempt = 0,
++      int reducedBase = 0,
++      int reducedVat = 0,
++      int generalBase = 0,
++      int generalVat = 0,
++      int additionalBase = 0,
++      int additionalVat = 0,
++      int igtf = 0,
++    }) {
++      final vat = reducedVat + generalVat + additionalVat;
++      final base = exempt + reducedBase + generalBase + additionalBase;
++      return FiscalDocument(
++        id: id,
++        type: type,
++        typeLabel: '',
++        number: id,
++        status: FiscalDocumentStatus.issued,
++        issuedAt: DateTime.parse('2026-10-20T10:00:00-04:00'),
++        issuer: const FiscalParty(taxId: 'J-40345678-9', name: 'E'),
++        receiver: const FiscalParty(taxId: 'J-40123456-7', name: 'C'),
++        lines: const [],
++        pricesIncludeVat: false,
++        totals: FiscalDocumentTotals(
++          generalBase: generalBase,
++          reducedBase: reducedBase,
++          exempt: exempt,
++          generalVat: generalVat,
++          reducedVat: reducedVat,
++          totalVat: vat,
++          subtotal: base,
++          total: base + vat,
++          igtf: igtf,
++          totalToPay: base + vat + igtf,
++          additionalBase: additionalBase,
++          additionalVat: additionalVat,
++        ),
++      );
++    }
++
++    test('splits base and VAT by rate and only lists those with movement', () {
++      final summary = summarizeMonth([
++        doc('a', generalBase: 10000, generalVat: 1600, exempt: 5000),
++        doc('b', reducedBase: 20000, reducedVat: 1600),
++      ], now);
++
++      expect(
++        [for (final r in summary.rateRows) r.rate],
++        [
++          VatRate.exempt,
++          VatRate.reduced,
++          VatRate.general,
++        ],
++      );
++      final general = summary.rateRows.last;
++      expect(general.baseCents, 10000);
++      expect(general.vatCents, 1600);
++      expect(summary.rateRows.first.baseCents, 5000);
++      expect(summary.rateRows.first.vatCents, 0);
++      expect(summary.rateRows[1].vatCents, 1600);
++      expect(summary.vatCents, 3200);
++    });
++
++    test('a credit note subtracts and a debit note adds', () {
++      final summary = summarizeMonth([
++        doc('a', generalBase: 10000, generalVat: 1600),
++        doc(
++          'nc',
++          type: FiscalDocumentType.creditNote,
++          generalBase: 4000,
++          generalVat: 640,
++        ),
++        doc(
++          'nd',
++          type: FiscalDocumentType.debitNote,
++          generalBase: 1000,
++          generalVat: 160,
++        ),
++      ], now);
++
++      final general = summary.rateRows.single;
++      expect(general.baseCents, 10000 - 4000 + 1000);
++      expect(general.vatCents, 1600 - 640 + 160);
++      expect(summary.invoiceCount, 1);
++      expect(summary.creditNoteCount, 1);
++      expect(summary.debitNoteCount, 1);
++      expect(summary.vatCents, general.vatCents);
++    });
++
++    test('16 % + 15 % carries its VAT split in the two parts', () {
++      final summary = summarizeMonth([
++        // Base 1000: IVA 31 % = 310; 16 % = 160 y 15 % = 150.
++        doc('a', additionalBase: 100000, additionalVat: 31000),
++      ], now);
++
++      final row = summary.rateRows.single;
++      expect(row.rate, VatRate.additional);
++      expect(row.label, '16 % + 15 % adicional');
++      expect(row.vatCents, 31000);
++      expect(row.generalVatCents, 16000);
++      expect(row.extraVatCents, 15000);
++    });
++
++    test('the IGTF follows the sign of the document', () {
++      final summary = summarizeMonth([
++        doc('a', generalBase: 10000, generalVat: 1600, igtf: 348),
++        doc(
++          'nc',
++          type: FiscalDocumentType.creditNote,
++          generalBase: 1000,
++          generalVat: 160,
++          igtf: 30,
++        ),
++      ], now);
++
++      expect(summary.igtfCents, 318);
++    });
++
++    test('without documents there are no rows', () {
++      final summary = summarizeMonth([], now);
++
++      expect(summary.rateRows, isEmpty);
++      expect(summary.invoiceCount, 0);
++    });
++  });
++
+   group('caracasDate and formatShortDate', () {
+     test('shift the instant to UTC-4 whatever the device zone', () {
+       final instant = DateTime.parse('2026-11-01T02:00:00Z');
+diff --git a/test/features/invoicing/presentation/month_summary_card_test.dart b/test/features/invoicing/presentation/month_summary_card_test.dart
+new file mode 100644
+index 0000000..c4b40fe
+--- /dev/null
++++ b/test/features/invoicing/presentation/month_summary_card_test.dart
+@@ -0,0 +1,137 @@
++import 'package:flutter/material.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:seniat/features/invoicing/domain/entities/contingency.dart';
++import 'package:seniat/features/invoicing/domain/invoicing_home_logic.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/bolivares_amount.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/month_summary_card.dart';
++
++const _summary = MonthSummary(
++  year: 2026,
++  month: 10,
++  documentCount: 3,
++  billedCents: 150000,
++  vatCents: 22000,
++  isFallback: false,
++  invoiceCount: 2,
++  creditNoteCount: 1,
++  igtfCents: 300,
++  rateRows: [
++    RateReportRow(rate: VatRate.exempt, baseCents: 5000, vatCents: 0),
++    RateReportRow(rate: VatRate.general, baseCents: 50000, vatCents: 8000),
++    RateReportRow(
++      rate: VatRate.additional,
++      baseCents: 100000,
++      vatCents: 31000,
++      generalVatCents: 16000,
++      extraVatCents: 15000,
++    ),
++  ],
++);
++
++Future<void> _pump(WidgetTester tester, MonthSummary summary) =>
++    tester.pumpWidget(
++      MaterialApp(
++        home: Scaffold(
++          body: SingleChildScrollView(
++            child: MonthSummaryCard(summary: summary),
++          ),
++        ),
++      ),
++    );
++
++int _amountIn(WidgetTester tester, String key) => tester
++    .widget<BolivaresAmount>(
++      find.descendant(
++        of: find.byKey(Key(key)),
++        matching: find.byType(BolivaresAmount),
++      ),
++    )
++    .cents;
++
++void main() {
++  testWidgets('the Reporte X is folded until asked for', (tester) async {
++    await _pump(tester, _summary);
++
++    expect(find.byKey(const Key('report_x_toggle')), findsOneWidget);
++    expect(find.byKey(const Key('report_x')), findsNothing);
++    expect(find.text('Ver el IVA por alícuota'), findsOneWidget);
++
++    await tester.tap(find.byKey(const Key('report_x_toggle')));
++    await tester.pumpAndSettle();
++
++    expect(find.byKey(const Key('report_x')), findsOneWidget);
++    expect(find.text('Ocultar el IVA por alícuota'), findsOneWidget);
++  });
++
++  testWidgets('shows the VAT by rate, the total and the counts', (
++    tester,
++  ) async {
++    await _pump(tester, _summary);
++    await tester.tap(find.byKey(const Key('report_x_toggle')));
++    await tester.pumpAndSettle();
++
++    expect(find.text('Exento'), findsOneWidget);
++    expect(find.text('16 %'), findsOneWidget);
++    expect(find.text('16 % + 15 % adicional'), findsOneWidget);
++    expect(find.text('del 16 %'), findsOneWidget);
++    expect(find.text('del 15 % adicional'), findsOneWidget);
++    expect(
++      _amountIn(tester, 'report_x_vat_G'),
++      8000,
++    );
++    expect(
++      _amountIn(tester, 'report_x_vat_A'),
++      31000,
++    );
++    expect(find.byKey(const Key('report_x_vat_E')), findsNothing);
++    expect(
++      tester
++          .widget<BolivaresAmount>(find.byKey(const Key('report_x_vat_total')))
++          .cents,
++      22000,
++    );
++    expect(find.text('2 · 1 · 0'), findsOneWidget);
++    expect(find.text('IGTF percibido'), findsOneWidget);
++  });
++
++  testWidgets('without movement there is no link', (tester) async {
++    await _pump(
++      tester,
++      const MonthSummary(
++        year: 2026,
++        month: 10,
++        documentCount: 0,
++        billedCents: 0,
++        vatCents: 0,
++        isFallback: false,
++      ),
++    );
++
++    expect(find.byKey(const Key('report_x_toggle')), findsNothing);
++  });
++
++  testWidgets('fits 320px at 160% text', (tester) async {
++    tester.view.physicalSize = const Size(320, 4000);
++    tester.view.devicePixelRatio = 1;
++    addTearDown(tester.view.reset);
++    await tester.pumpWidget(
++      const MaterialApp(
++        home: MediaQuery(
++          data: MediaQueryData(
++            size: Size(320, 4000),
++            textScaler: TextScaler.linear(1.6),
++          ),
++          child: Scaffold(
++            body: SingleChildScrollView(
++              child: MonthSummaryCard(summary: _summary),
++            ),
++          ),
++        ),
++      ),
++    );
++    await tester.tap(find.byKey(const Key('report_x_toggle')));
++    await tester.pumpAndSettle();
++
++    expect(tester.takeException(), isNull);
++  });
++}
+-- 
+2.56.1.windows.1
+

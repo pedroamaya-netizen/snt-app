@@ -1,0 +1,27 @@
+From c78395123c77fb5f9238857782e4ff514ab6ad7b Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 10:21:24 -0400
+Subject: [PATCH 3/3] Barra de saldo de la nota de credito: estirar las cajas
+ para que se pinte
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ .../invoicing/presentation/widgets/credit_balance_bar.dart      | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart b/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+index 01d452e..e4aeb6d 100644
+--- a/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
++++ b/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+@@ -63,6 +63,8 @@ class CreditBalanceBar extends StatelessWidget {
+             child: SizedBox(
+               height: 8,
+               child: Row(
++                // Sin estirar, las cajas vacias miden 0 de alto.
++                crossAxisAlignment: CrossAxisAlignment.stretch,
+                 children: [
+                   if (credited > 0)
+                     Expanded(
+-- 
+2.56.1.windows.1
+

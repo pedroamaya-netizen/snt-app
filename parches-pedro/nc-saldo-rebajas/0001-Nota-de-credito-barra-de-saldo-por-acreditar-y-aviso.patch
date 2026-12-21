@@ -1,0 +1,318 @@
+From 252fea6b627000a661fad5fd6e0fde5ec8d344fa Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Sat, 19 Dec 2026 00:24:44 -0400
+Subject: [PATCH 1/3] Nota de credito: barra de saldo por acreditar y aviso de
+ descuentos y rebajas posteriores
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ docs/features/invoicing.md                    |  18 +++
+ .../domain/entities/fiscal_note.dart          |  22 +++-
+ .../presentation/screens/note_screen.dart     |   9 +-
+ .../widgets/credit_balance_bar.dart           | 103 ++++++++++++++++++
+ .../invoicing/domain/note_logic_test.dart     |  13 +++
+ .../presentation/note_screen_test.dart        |  56 ++++++++++
+ 6 files changed, 218 insertions(+), 3 deletions(-)
+ create mode 100644 lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+
+diff --git a/docs/features/invoicing.md b/docs/features/invoicing.md
+index 7d03d88..7323aab 100644
+--- a/docs/features/invoicing.md
++++ b/docs/features/invoicing.md
+@@ -2313,3 +2313,21 @@ Problemas conocidos y pendientes:
+ - El peso de KG/TON se precarga en la app; el core no lo deriva solo si falta.
+ - **No verificado** contra un core desplegado con este contrato ni en teléfono; la ruta `/void`
+   del gateway no está desplegada.
++
++## Nota de crédito: barra de saldo y rebajas posteriores (19-dic-2026)
++
++Como la web y V2, dos ayudas en la pantalla de la nota de crédito:
++
++- **Barra de saldo** (`presentation/widgets/credit_balance_bar.dart`): bajo los datos de la factura, «Saldo por
++  acreditar» con una barra en tres tramos (lo que ya acreditaron las notas vigentes, lo que acredita esta nota
++  y lo que quedaría) y una leyenda «Ya acreditado … · Esta nota … · Quedaría …». Si la nota pasa del saldo, su
++  tramo va en rojo y se mantiene el aviso y el bloqueo de siempre (`note_exceeds`). El saldo es el que ya
++  calculaba la app (`creditedCents`, `availableCreditCents`, sobre el total de la factura). La nota de débito no
++  lleva barra.
++- **Descuentos y rebajas posteriores** (`fiscal_note.dart`, `noteReasonError`): si el motivo de una nota de
++  crédito habla de «descuento», «rebaja» o «bonificación», no pasa: «Los descuentos y rebajas posteriores a la
++  venta no se documentan con una nota de crédito. Usa devolución, anulación o error en el precio.» Es una ayuda
++  por el texto escrito (se burla cambiando la palabra), no una validación fiscal.
++- **Por acordar:** con Tributos, si la regla (V2 y web) es exacta; con Teo, que el core también la haga cumplir
++  por el tipo de ajuste. El motivo del tipo `ERROR_PRECIO`, `DEVOLUCION` o `ANULACION` no cambia.
++- **Sin cambios en el core.**
+diff --git a/lib/features/invoicing/domain/entities/fiscal_note.dart b/lib/features/invoicing/domain/entities/fiscal_note.dart
+index 941edda..692cfe8 100644
+--- a/lib/features/invoicing/domain/entities/fiscal_note.dart
++++ b/lib/features/invoicing/domain/entities/fiscal_note.dart
+@@ -94,11 +94,31 @@ enum NoteAdjustmentType {
+   }
+ }
+ 
++final _discountReason = RegExp(
++  'descuento|rebaja|bonificaci[oó]n',
++  caseSensitive: false,
++  unicode: true,
++);
++
++/// Lo que se avisa cuando el motivo habla de un descuento o una rebaja.
++const noteDiscountReasonMessage =
++    'Los descuentos y rebajas posteriores a la venta no se documentan con '
++    'una nota de crédito. Usa devolución, anulación o error en el precio.';
++
++/// Si el [reason] de una nota de credito es un descuento, rebaja o
++/// bonificacion posterior a la venta (18/12, como la web y V2): eso no se
++/// documenta con nota de credito. Es una ayuda del telefono por el texto
++/// que se escribe; la regla es del Equipo Tributario y el core es quien
++/// manda.
++bool noteReasonIsDiscount(String reason) => _discountReason.hasMatch(reason);
++
+ /// El problema del motivo libre [reason] de una nota de credito, o `null`
+-/// si sirve: obligatorio y de hasta [noteReasonMaxLength] caracteres.
++/// si sirve: obligatorio, de hasta [noteReasonMaxLength] caracteres y que no
++/// sea un descuento posterior a la venta.
+ String? noteReasonError(String reason) {
+   final text = noteReasonText(reason);
+   if (text.isEmpty) return 'Escribe el motivo.';
++  if (noteReasonIsDiscount(text)) return noteDiscountReasonMessage;
+   if (text.length > noteReasonMaxLength) {
+     return 'El motivo admite hasta $noteReasonMaxLength caracteres.';
+   }
+diff --git a/lib/features/invoicing/presentation/screens/note_screen.dart b/lib/features/invoicing/presentation/screens/note_screen.dart
+index a6e2e86..d9bf5a3 100644
+--- a/lib/features/invoicing/presentation/screens/note_screen.dart
++++ b/lib/features/invoicing/presentation/screens/note_screen.dart
+@@ -26,6 +26,7 @@ import 'package:seniat/features/invoicing/domain/note_logic.dart';
+ import 'package:seniat/features/invoicing/presentation/certificate_module_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/device_signer.dart';
+ import 'package:seniat/features/invoicing/presentation/note_notifier.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/credit_balance_bar.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoice_pdf_view.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_result_view.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/note_facts.dart';
+@@ -370,9 +371,13 @@ class _NoteFormState extends ConsumerState<_NoteForm> {
+         ('Fecha', formatShortDate(_invoice.issuedAt)),
+         ('Cliente', _client),
+         ('Total', formatCents(_invoice.totals.total)),
+-        if (_credit && data.creditedCents > 0)
+-          ('Ya acreditado', formatCents(data.creditedCents)),
+       ]),
++      if (_credit)
++        CreditBalanceBar(
++          totalCents: _invoice.totals.total,
++          creditedCents: data.creditedCents,
++          thisNoteCents: totals.totalCents,
++        ),
+       if (_credit) _creditReason() else _reasonSelector(),
+       const Text('Ítems que se ajustan', style: AppTypography.sectionTitle),
+       Text(
+diff --git a/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart b/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+new file mode 100644
+index 0000000..86a152f
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/credit_balance_bar.dart
+@@ -0,0 +1,103 @@
++import 'package:flutter/material.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++
++/// La barra del saldo de una factura para la nota de credito (18/12, como la
++/// web y V2): cuanto ya se acredito, cuanto acredita esta nota y cuanto
++/// queda por acreditar. Una nota de credito no puede pasar del saldo.
++///
++/// [totalCents] es el total de la factura, [creditedCents] lo que ya
++/// acreditaron las otras notas y [thisNoteCents] el de la nota en curso.
++class CreditBalanceBar extends StatelessWidget {
++  /// Crea la barra.
++  const CreditBalanceBar({
++    required this.totalCents,
++    required this.creditedCents,
++    required this.thisNoteCents,
++    super.key,
++  });
++
++  /// Total de la factura.
++  final int totalCents;
++
++  /// Lo ya acreditado por las notas vigentes.
++  final int creditedCents;
++
++  /// El total de la nota que se arma.
++  final int thisNoteCents;
++
++  @override
++  Widget build(BuildContext context) {
++    final total = totalCents <= 0 ? 1 : totalCents;
++    final credited = creditedCents.clamp(0, total);
++    final note = thisNoteCents.clamp(0, total - credited);
++    final left = (total - credited - note).clamp(0, total);
++    final over = thisNoteCents > total - credited;
++    final available = (totalCents - creditedCents).clamp(0, totalCents);
++    return Semantics(
++      container: true,
++      label:
++          'Saldo por acreditar ${formatCents(available)} de '
++          '${formatCents(totalCents)}',
++      child: Column(
++        key: const Key('credit_balance'),
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        spacing: AppSpacing.xs,
++        children: [
++          Wrap(
++            alignment: WrapAlignment.spaceBetween,
++            spacing: AppSpacing.sm,
++            children: [
++              const Text('Saldo por acreditar', style: AppTypography.dataLabel),
++              Text(
++                formatCents(available),
++                key: const Key('credit_balance_available'),
++                style: AppTypography.dataValue,
++              ),
++            ],
++          ),
++          ClipRRect(
++            borderRadius: BorderRadius.circular(4),
++            child: SizedBox(
++              height: 8,
++              child: Row(
++                children: [
++                  if (credited > 0)
++                    Expanded(
++                      flex: credited,
++                      child: const ColoredBox(color: AppColors.neutral400),
++                    ),
++                  if (note > 0)
++                    Expanded(
++                      flex: note,
++                      child: ColoredBox(
++                        color: over ? AppColors.error : AppColors.brand500,
++                      ),
++                    ),
++                  if (left > 0)
++                    Expanded(
++                      flex: left,
++                      child: const ColoredBox(color: AppColors.neutral100),
++                    ),
++                ],
++              ),
++            ),
++          ),
++          Text(
++            [
++              if (creditedCents > 0)
++                'Ya acreditado ${formatCents(creditedCents)}',
++              if (thisNoteCents > 0) 'Esta nota ${formatCents(thisNoteCents)}',
++              if (thisNoteCents > 0 && !over)
++                'Quedaría ${formatCents(available - thisNoteCents)}',
++            ].join(' · '),
++            key: const Key('credit_balance_legend'),
++            style: AppTypography.cardDescription,
++          ),
++        ],
++      ),
++    );
++  }
++}
+diff --git a/test/features/invoicing/domain/note_logic_test.dart b/test/features/invoicing/domain/note_logic_test.dart
+index 910920f..10a5112 100644
+--- a/test/features/invoicing/domain/note_logic_test.dart
++++ b/test/features/invoicing/domain/note_logic_test.dart
+@@ -138,6 +138,19 @@ void main() {
+       expect(noteReasonError('😀' * 126), contains('250'));
+     });
+ 
++    test('a discount, rebate or bonus after the sale is not accepted', () {
++      for (final text in [
++        'Descuento por pronto pago',
++        'Se aplicó una REBAJA',
++        'Bonificación al cliente',
++        'bonificacion acordada',
++      ]) {
++        expect(noteReasonError(text), noteDiscountReasonMessage, reason: text);
++      }
++      expect(noteReasonError('Devolvió la camisa'), isNull);
++      expect(noteReasonIsDiscount('Error en el precio'), isFalse);
++    });
++
+     test('travels trimmed and in a single line', () {
+       expect(noteReasonText('  Se cobró\r\nde más \n'), 'Se cobró de más');
+     });
+diff --git a/test/features/invoicing/presentation/note_screen_test.dart b/test/features/invoicing/presentation/note_screen_test.dart
+index 2ebb1ed..362b661 100644
+--- a/test/features/invoicing/presentation/note_screen_test.dart
++++ b/test/features/invoicing/presentation/note_screen_test.dart
+@@ -22,6 +22,7 @@ import 'package:seniat/features/invoicing/presentation/screens/note_screen.dart'
+ import 'package:seniat/features/invoicing/presentation/widgets/invoice_pdf_view.dart';
+ 
+ import '../../../support/document_detail_fixtures.dart';
++import '../../../support/fiscal_documents.dart';
+ import '../../../support/invoice_pdf_fake.dart';
+ 
+ class _MockRepository extends Mock implements FiscalDocumentsRepository {}
+@@ -285,6 +286,61 @@ void main() {
+       expect(find.byKey(const Key('note_confirm')), findsNothing);
+     });
+ 
++    testWidgets('a credit shows the balance bar of the invoice', (
++      tester,
++    ) async {
++      await _pump(
++        tester,
++        credits: [
++          fiscalDoc(
++            id: 'nc-1',
++            type: FiscalDocumentType.creditNote,
++            referenceId: 'inv-1',
++            total: 58000,
++            vat: 8000,
++          ),
++        ],
++      );
++
++      expect(find.byKey(const Key('credit_balance')), findsOneWidget);
++      expect(find.text('Saldo por acreditar'), findsOneWidget);
++      // 232.000,00 de la factura - 580,00 ya acreditado.
++      expect(find.text('Bs. 231.420,00'), findsOneWidget);
++      expect(
++        find.textContaining('Ya acreditado Bs. 580,00'),
++        findsOneWidget,
++      );
++
++      // La linea entera (232.000,00) pasa del saldo: la barra lo marca.
++      await _select(tester);
++      expect(find.textContaining('Esta nota'), findsOneWidget);
++      expect(find.textContaining('Quedaría'), findsNothing);
++
++      await tester.enterText(_valueField, '100000');
++      await tester.pump();
++      // El campo escribe los centimos al final: 1.000,00 + 16 % = 1.160,00.
++      expect(find.textContaining('Quedaría Bs. 230.260,00'), findsOneWidget);
++    });
++
++    testWidgets('a debit has no balance bar', (tester) async {
++      await _pump(tester, kind: NoteKind.debit);
++
++      expect(find.byKey(const Key('credit_balance')), findsNothing);
++    });
++
++    testWidgets('a discount reason is not accepted in a credit note', (
++      tester,
++    ) async {
++      await _pump(tester);
++
++      await _select(tester);
++      await _creditReason(tester, reason: 'Descuento por pronto pago');
++      await _tap(tester, 'note_continue');
++
++      expect(find.text(noteDiscountReasonMessage), findsOneWidget);
++      expect(find.byKey(const Key('note_confirm')), findsNothing);
++    });
++
+     testWidgets('a credit starts with the whole value of the line', (
+       tester,
+     ) async {
+-- 
+2.56.1.windows.1
+

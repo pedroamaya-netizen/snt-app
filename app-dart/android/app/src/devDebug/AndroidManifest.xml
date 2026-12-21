@@ -1,0 +1,78 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Solo en devDebug: el prototipo del certificado por QR contra el mock local.
+
+         1. networkSecurityConfig: http solo hacia 10.0.2.2 (la maquina de desarrollo vista desde
+            el emulador) y localhost. Todo lo demas sigue sin cleartext. Ver
+            res/xml/dev_network_security_config.xml.
+         2. El enlace seniat://app/certificado?solicitud=... que trae el QR de la web abre la app,
+            igual que lo haria la camara de un telefono al leer el codigo. Para simularlo:
+            adb shell am start -a android.intent.action.VIEW -d "seniat://app/certificado?solicitud=<id>"
+
+         Ninguno llega a staging ni a prod, ni al build release de dev. Antes de llevar el
+         enlace a otros flavors hace falta decidir App Links verificados (https) en vez de un
+         esquema propio, que cualquier app puede registrar. -->
+    <application
+        android:networkSecurityConfig="@xml/dev_network_security_config"
+        tools:ignore="UnusedAttribute">
+        <activity android:name=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="seniat"
+                    android:host="app"
+                    android:pathPrefix="/certificado" />
+            </intent-filter>
+            <!-- El QR de firma de una proforma de la web, igual de solo en devDebug.
+                 Ruta exacta (no prefijo): solo este enlace abre la pantalla de firma.
+                 adb shell am start -a android.intent.action.VIEW -d "seniat://app/factura?proforma=<uuid>" -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="seniat"
+                    android:host="app"
+                    android:path="/factura" />
+            </intent-filter>
+            <!-- El QR de una nota de credito o de debito de la web, igual de solo en devDebug.
+                 Ruta exacta (no prefijo).
+                 adb shell am start -a android.intent.action.VIEW -d "seniat://app/nota?d=<base64url>" -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="seniat"
+                    android:host="app"
+                    android:path="/nota" />
+            </intent-filter>
+            <!-- El QR de una orden de entrega o guia de despacho de la web (11/12), igual de
+                 solo en devDebug. Ruta exacta (no prefijo).
+                 adb shell am start -a android.intent.action.VIEW -d "seniat://app/despacho?d=<base64url>" -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="seniat"
+                    android:host="app"
+                    android:path="/despacho" />
+            </intent-filter>
+            <!-- «Abrir la app SENIAT» de la web para revocar el certificado (11/12), igual de solo
+                 en devDebug. Ruta exacta: abre la pantalla del certificado, con «Revocar».
+                 adb shell am start -a android.intent.action.VIEW -d "seniat://app/facturas/certificado" -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="seniat"
+                    android:host="app"
+                    android:path="/facturas/certificado" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

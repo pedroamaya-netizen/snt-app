@@ -1,0 +1,147 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Permisos del onboarding. Se declaran solo los que el flujo usa de verdad:
+         cada permiso de mas es una razon mas para que alguien desconfie del
+         instalador.
+
+         CAMERA: prueba de vida SAIME, copia de cedula y foto facial.
+         RECORD_AUDIO: lo solicita el SDK nativo BCS durante la prueba de vida.
+         USE_BIOMETRIC: acceso biometrico del ultimo paso. Es el permiso moderno
+         (API 28+); no se declara USE_FINGERPRINT, que quedo obsoleto.
+
+         Para la galeria no hace falta permiso: image_picker usa el Photo Picker
+         del sistema, que devuelve solo lo que el usuario elige. Declarar
+         READ_MEDIA_IMAGES daria acceso a toda la galeria sin necesitarlo.
+
+         POST_NOTIFICATIONS: el permiso que pide "Mantente al dia" (Android 13+).
+         Ya llega por el manifest de firebase_messaging, pero se declara aca
+         porque la pantalla lo pide aunque no hubiera push: sin la declaracion,
+         Android lo rechaza sin mostrar el dialogo. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Permisos de publicidad que llegan por el manifest de Firebase
+         Analytics: el identificador de publicidad (AD_ID) y los del Privacy
+         Sandbox (ACCESS_ADSERVICES_*). La app no hace publicidad ni mide
+         campanas (google_analytics_adid_collection_enabled esta en false mas
+         abajo), asi que se quitan: sin ellos, Android le niega esos datos a
+         cualquier SDK que los pida, y el formulario de Play no tiene que
+         declarar el identificador de publicidad. -->
+    <uses-permission android:name="com.google.android.gms.permission.AD_ID"
+        tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_AD_ID"
+        tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_ADSERVICES_ATTRIBUTION"
+        tools:node="remove" />
+
+    <!-- La camara no es obligatoria para instalar la app: el resto del flujo
+         funciona sin ella. Sin esto, Play Store esconderia la app en tablets sin
+         camara trasera. -->
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
+    <!-- app_name lo define cada productFlavor via resValue en build.gradle.kts,
+         asi los tres flavors tienen nombre visible propio sin duplicar manifests.
+         usesCleartextTraffic=false: todo el trafico va por https, sin excepciones.
+         allowBackup=false y dataExtractionRules: la app no se respalda ni se
+         transfiere a otro telefono (MOV-007 del pentest). Ademas, sin esto
+         Android restauraria la marca de la bienvenida al reinstalar.
+         SeniatApplication aplica FLAG_SECURE a todas las actividades en staging y prod. -->
+    <application
+        android:label="@string/app_name"
+        android:name=".SeniatApplication"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:usesCleartextTraffic="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/LaunchTheme"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize">
+            <!-- Specifies an Android theme to apply to this Activity as soon as
+                 the Android process has started. This theme is visible to the user
+                 while the Flutter UI initializes. After that, this theme continues
+                 to determine the Window background behind the Flutter UI. -->
+            <meta-data
+              android:name="io.flutter.embedding.android.NormalTheme"
+              android:resource="@style/NormalTheme"
+              />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+        <!-- La prueba de vida de BCS llega con exported="true" desde el AAR del
+             SDK, sin permiso ni intent-filter: cualquier app instalada podia
+             abrirla con un code elegido por ella y quedarse con el resultado
+             (hallazgo SENIAT-MOV-002 del pentest de 2026-11). La app la abre
+             solo por dentro, con el intent explicito de BCSClient.startVerify,
+             asi que no necesita estar exportada. tools:replace pisa solo ese
+             atributo y conserva el resto de la declaracion del SDK; sin el, el
+             merger corta el build por el conflicto de valores. -->
+        <activity
+            android:name="net.erroba.bcssdk.FaceVerifyActivity"
+            android:exported="false"
+            tools:replace="android:exported" />
+        <!-- Defaults de FCM para las notificaciones que el sistema muestra solo
+             (app en segundo plano o cerrada). Un mensaje que trae su propio
+             icono, color o canal los pisa.
+
+             El canal lo crea MainActivity al arrancar; su id tiene que ser el
+             mismo que el de NOTIFICATION_CHANNEL_ID alla. Si el canal no
+             existe todavia, FCM cae en uno generico llamado "Miscellaneous". -->
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_icon"
+            android:resource="@drawable/ic_stat_notification" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_color"
+            android:resource="@color/notification_accent" />
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="seniat_notices" />
+        <!-- Google Analytics (Firebase). Ver docs/features/analytics.md.
+
+             La recoleccion arranca apagada en los tres flavors y solo la
+             enciende AnalyticsService.start() en staging y prod: un dev nunca
+             manda nada, ni en el instante antes de que corra Dart.
+             Sin identificador de publicidad ni personalizacion de anuncios: la
+             app no hace publicidad. Sin pantallas automaticas: en Flutter todas
+             se llamarian MainActivity; las registra ScreenTracker con el patron
+             de la ruta. -->
+        <meta-data
+            android:name="firebase_analytics_collection_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="google_analytics_adid_collection_enabled"
+            android:value="false" />
+        <meta-data
+            android:name="google_analytics_default_allow_ad_personalization_signals"
+            android:value="false" />
+        <meta-data
+            android:name="google_analytics_automatic_screen_reporting_enabled"
+            android:value="false" />
+        <!-- Don't delete the meta-data below.
+             This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
+        <meta-data
+            android:name="flutterEmbedding"
+            android:value="2" />
+    </application>
+    <!-- Required to query activities that can process text, see:
+         https://developer.android.com/training/package-visibility and
+         https://developer.android.com/reference/android/content/Intent#ACTION_PROCESS_TEXT.
+
+         In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.PROCESS_TEXT"/>
+            <data android:mimeType="text/plain"/>
+        </intent>
+    </queries>
+</manifest>
