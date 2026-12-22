@@ -136,6 +136,7 @@ class BooksApi implements BooksRepository {
     };
   }
 
+  @override
   Future<Result<BookPeriod>> closePeriod(String taxId, String period) async {
     if (!_validPeriod.hasMatch(period)) return const Error(_invalidPeriod);
     final result = await _sendOrNull<Map<String, dynamic>, BookPeriod>(

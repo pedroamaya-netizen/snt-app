@@ -1,0 +1,1264 @@
+From 5580cf3cc8ea794af1357d3d47970aba29cc07e4 Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Tue, 22 Dec 2026 09:44:25 -0400
+Subject: [PATCH 1/2] Books: pagination, search and filters, monthly summary
+ and closed period notice
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ changelog.d/libros-movil.md                   |  11 +
+ .../invoicing/data/dtos/sales_book_dto.dart   |  24 +-
+ .../invoicing/domain/books_logic.dart         |  77 ++++
+ .../screens/invoicing_books_screen.dart       | 320 ++++++++------
+ .../presentation/widgets/book_entry_row.dart  | 128 +++---
+ .../widgets/book_list_controls.dart           | 407 ++++++++++++++++++
+ .../presentation/books_screen_test.dart       |  56 +++
+ 7 files changed, 817 insertions(+), 206 deletions(-)
+ create mode 100644 changelog.d/libros-movil.md
+ create mode 100644 lib/features/invoicing/presentation/widgets/book_list_controls.dart
+
+diff --git a/changelog.d/libros-movil.md b/changelog.d/libros-movil.md
+new file mode 100644
+index 0000000..82aa951
+--- /dev/null
++++ b/changelog.d/libros-movil.md
+@@ -0,0 +1,11 @@
++### Cambios
++- Libros: paginación de 20 o 50 asientos (reemplaza «Mostrar más»), búsqueda y hoja de filtros con el aviso «Los filtros solo afectan la vista».
++- Libros: «Resumen del mes» del período completo, aviso de período cerrado y «Exportar Libro Oficial (PDF)».
++- Libros: cada asiento muestra tipo, etiquetas, RIF, N° de control, documento afectado y retención.
++
++### Qué probar
++1. Facturación → Libros → Octubre 2026: pasar de página y buscar «aragua».
++2. Septiembre 2026: sale «Período Cerrado (Solo lectura)».
++
++### Problemas conocidos
++- El PDF lo arma el core: su orden y encabezados no se cambiaron aquí.
+diff --git a/lib/features/invoicing/data/dtos/sales_book_dto.dart b/lib/features/invoicing/data/dtos/sales_book_dto.dart
+index 7a3bd36..9e64b97 100644
+--- a/lib/features/invoicing/data/dtos/sales_book_dto.dart
++++ b/lib/features/invoicing/data/dtos/sales_book_dto.dart
+@@ -83,19 +83,14 @@ abstract final class SalesBookDto {
+     Map<String, dynamic> resumen,
+   ) {
+     int both(String column) =>
+-        [
+-          totales['contribuyente'],
+-          totales['noContribuyente'],
+-        ].whereType<Map<String, dynamic>>().fold(
+-          0,
+-          (sum, block) => sum + _centsOrZero(block[column]),
+-        );
++        [totales['contribuyente'], totales['noContribuyente']]
++            .whereType<Map<String, dynamic>>()
++            .fold(0, (sum, block) => sum + _centsOrZero(block[column]));
+     int baseOf(String rate) => _centsOrZero(
+       (resumen[rate] as Map<String, dynamic>?)?['baseImponible'],
+     );
+-    int debitOf(String rate) => _centsOrZero(
+-      (resumen[rate] as Map<String, dynamic>?)?['debitoFiscal'],
+-    );
++    int debitOf(String rate) =>
++        _centsOrZero((resumen[rate] as Map<String, dynamic>?)?['debitoFiscal']);
+     final base31 = baseOf('alicuotaGeneralAdicional');
+     final vat31 = debitOf('alicuotaGeneralAdicional');
+     final (general31, additional31) = additionalSplit(
+@@ -171,6 +166,7 @@ BookEntry _entry(List<Map<String, dynamic>> rows, BookRowColumns columns) {
+       : BookEntryType.invoice;
+   final transaction = first['tipoTransaccion'] as Map<String, dynamic>?;
+   final withholdingDate = first[columns.withholdingDate] as String?;
++  final amounts = _amounts(rows, columns);
+   return BookEntry(
+     position: (first['numeroOperacion']! as num).toInt(),
+     id: first['documentoId']! as String,
+@@ -184,7 +180,13 @@ BookEntry _entry(List<Map<String, dynamic>> rows, BookRowColumns columns) {
+     affectsNumber: first['numeroDocumentoAfectado'] as String?,
+     // Tipo 03 del formato: la nota anula la operacion.
+     isAnnulmentNote: transaction?['codigo'] == '03',
+-    amounts: _amounts(rows, columns),
++    // El core manda la factura anulada con todos sus montos en cero.
++    annulled:
++        type == BookEntryType.invoice &&
++        amounts.total == 0 &&
++        amounts.taxableBase == 0 &&
++        amounts.untaxed == 0,
++    amounts: amounts,
+     withholdingNumber: first['numeroComprobanteRetencion'] as String?,
+     withholdingDate: withholdingDate == null
+         ? null
+diff --git a/lib/features/invoicing/domain/books_logic.dart b/lib/features/invoicing/domain/books_logic.dart
+index fb62f90..4564679 100644
+--- a/lib/features/invoicing/domain/books_logic.dart
++++ b/lib/features/invoicing/domain/books_logic.dart
+@@ -522,3 +522,80 @@ String? bookWithholdingText(BookEntry entry) {
+   return 'Retención: comprobante Nº $number$when, IVA retenido '
+       '${formatCentsDigits(entry.amounts.withheld)}';
+ }
++
++/// Lo que se busca en el libro que se ve. Solo cambia la vista: los totales,
++/// el resumen y los archivos llevan siempre todo el periodo.
++class BookFilter {
++  /// Crea el filtro.
++  const BookFilter({
++    this.query = '',
++    this.number = '',
++    this.control = '',
++    this.taxId = '',
++    this.name = '',
++    this.type,
++    this.onlyAnnulled = false,
++  });
++
++  /// Busqueda libre: numero, control, RIF o nombre.
++  final String query;
++
++  /// Numero de documento.
++  final String number;
++
++  /// Numero de control.
++  final String control;
++
++  /// RIF del cliente o del proveedor.
++  final String taxId;
++
++  /// Nombre o razon social.
++  final String name;
++
++  /// Tipo de asiento; `null` es cualquiera.
++  final BookEntryType? type;
++
++  /// Solo las facturas anuladas.
++  final bool onlyAnnulled;
++
++  /// Cuantos criterios de la hoja de filtros estan puestos.
++  int get sheetCount =>
++      [number, control, taxId, name].where((v) => v.trim().isNotEmpty).length +
++      (type == null ? 0 : 1) +
++      (onlyAnnulled ? 1 : 0);
++
++  /// Si hay algo que recorte la lista.
++  bool get isActive => query.trim().isNotEmpty || sheetCount > 0;
++
++  /// El mismo filtro con otra busqueda libre.
++  BookFilter withQuery(String value) => BookFilter(
++    query: value,
++    number: number,
++    control: control,
++    taxId: taxId,
++    name: name,
++    type: type,
++    onlyAnnulled: onlyAnnulled,
++  );
++
++  /// Si [entry] cumple el filtro.
++  bool matches(BookEntry entry) {
++    String plain(String v) => v.toLowerCase().replaceAll('-', '').trim();
++    bool has(String? value, String wanted) =>
++        plain(wanted).isEmpty || plain(value ?? '').contains(plain(wanted));
++    final free = plain(query);
++    return (free.isEmpty ||
++            [
++              entry.number,
++              entry.controlNumber ?? '',
++              entry.counterpartyTaxId,
++              entry.counterpartyName,
++            ].any((v) => plain(v).contains(free))) &&
++        has(entry.number, number) &&
++        has(entry.controlNumber, control) &&
++        has(entry.counterpartyTaxId, taxId) &&
++        has(entry.counterpartyName, name) &&
++        (type == null || entry.type == type) &&
++        (!onlyAnnulled || entry.annulled);
++  }
++}
+diff --git a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+index 265a42a..b16ecf7 100644
+--- a/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
++++ b/lib/features/invoicing/presentation/screens/invoicing_books_screen.dart
+@@ -10,8 +10,10 @@ import 'package:seniat/core/theme/app_colors.dart';
+ import 'package:seniat/core/theme/app_spacing.dart';
+ import 'package:seniat/core/theme/app_typography.dart';
+ import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_icon.dart';
+ import 'package:seniat/core/widgets/app_button.dart';
+ import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/app_text_field.dart';
+ import 'package:seniat/core/widgets/app_toast.dart';
+ import 'package:seniat/core/widgets/detail_header.dart';
+ import 'package:seniat/core/widgets/empty_state_view.dart';
+@@ -24,6 +26,7 @@ import 'package:seniat/features/invoicing/presentation/books_notifier.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_close_sheet.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_declaration_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_entry_row.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/book_list_controls.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_period_field.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_status_banner.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/book_totals_section.dart';
+@@ -33,7 +36,6 @@ import 'package:seniat/features/invoicing/presentation/widgets/forma30_card.dart
+ import 'package:seniat/features/invoicing/presentation/widgets/forma99030_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/igtf_declaration_card.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
+-import 'package:seniat/features/invoicing/presentation/widgets/show_more_button.dart';
+ import 'package:seniat/features/invoicing/presentation/widgets/vat_declaration_card.dart';
+ 
+ const _xlsxMimeType =
+@@ -52,11 +54,7 @@ const _xlsxMimeType =
+ /// decide a donde va.
+ class InvoicingBooksScreen extends ConsumerStatefulWidget {
+   /// Crea la pantalla.
+-  const InvoicingBooksScreen({
+-    super.key,
+-    this.onBack,
+-    this.onDocument,
+-  });
++  const InvoicingBooksScreen({super.key, this.onBack, this.onDocument});
+ 
+   /// Que hacer al volver. Sin callback, no se dibuja el boton.
+   final VoidCallback? onBack;
+@@ -70,21 +68,50 @@ class InvoicingBooksScreen extends ConsumerStatefulWidget {
+ }
+ 
+ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+-  static const _pageSize = 20;
++  final _search = TextEditingController();
++  final _scroll = ScrollController();
+ 
+   BookKind _kind = BookKind.sales;
+-  int _shown = _pageSize;
++  int _page = 0;
++  int _pageSize = 20;
++  BookFilter _filter = const BookFilter();
+   bool _closing = false;
+   bool _downloadingPdf = false;
+   (String, String)? _problem;
+ 
++  @override
++  void dispose() {
++    _search.dispose();
++    _scroll.dispose();
++    super.dispose();
++  }
++
+   void _selectKind(BookKind kind) => setState(() {
+     _kind = kind;
+-    _shown = _pageSize;
++    _page = 0;
+   });
+ 
++  void _setFilter(BookFilter filter) => setState(() {
++    _filter = filter;
++    _page = 0;
++  });
++
++  void _goTo(int page, int pageSize) {
++    setState(() {
++      _page = page;
++      _pageSize = pageSize;
++    });
++    // La pagina nueva se lee desde su primer asiento.
++    if (_scroll.hasClients) _scroll.jumpTo(0);
++  }
++
++  Future<void> _openFilters() async {
++    final picked = await showBookFilterSheet(context, _filter);
++    if (picked != null && mounted) _setFilter(picked);
++  }
++
+   Future<void> _selectPeriod(String period) async {
+-    setState(() => _shown = _pageSize);
++    setState(() => _page = 0);
+     await ref.read(booksProvider.notifier).selectPeriod(period);
+   }
+ 
+@@ -221,6 +248,18 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+               },
+             ),
+           ),
++          if (books is! AsyncError && data != null && !books.isLoading)
++            if (data.bookOf(_kind) case final book?
++                when book.entries.isNotEmpty)
++              SafeArea(
++                top: false,
++                child: BookPager(
++                  page: _page,
++                  pageSize: _pageSize,
++                  total: book.entries.where(_filter.matches).length,
++                  onChanged: _goTo,
++                ),
++              ),
+         ],
+       ),
+     );
+@@ -229,12 +268,18 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+   Widget _content(BooksData data, {required bool loading}) {
+     final book = data.bookOf(_kind);
+     final entries = book?.entries ?? const <BookEntry>[];
+-    final visible = entries.take(_shown).toList();
+-    final remaining = entries.length - visible.length;
++    final found = entries.where(_filter.matches).toList();
++    final visible = found.skip(_page * _pageSize).take(_pageSize).toList();
+     final month = periodMonthName(data.period);
+     final detail = data.detail;
++    final closed =
++        detail?.state == PeriodState.closed ||
++        data.periods.any(
++          (p) => p.period == data.period && p.state == PeriodState.closed,
++        );
+ 
+     return ListView(
++      controller: _scroll,
+       padding: const EdgeInsets.fromLTRB(
+         AppSpacing.screenHorizontal,
+         AppSpacing.lg,
+@@ -242,10 +287,7 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+         AppSpacing.xl,
+       ),
+       children: [
+-        const Text(
+-          'Libros de compra y venta',
+-          style: AppTypography.taskTitle,
+-        ),
++        const Text('Libros de compra y venta', style: AppTypography.taskTitle),
+         const SizedBox(height: AppSpacing.xxs),
+         Text('RIF ${data.taxId}', style: AppTypography.tabSubtitle),
+         const SizedBox(height: AppSpacing.lg),
+@@ -254,57 +296,27 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+           selected: data.period,
+           onChanged: _selectPeriod,
+         ),
+-        const SizedBox(height: AppSpacing.lg),
++        const SizedBox(height: AppSpacing.sm),
+         if (loading)
+           const BookContentSkeleton()
+         else ...[
++          if (closed) ...[
++            const InfoBanner.info(
++              key: Key('books_read_only'),
++              icon: LucideIcons.lock,
++              title: 'Período Cerrado (Solo lectura)',
++              message: 'No se puede editar ni eliminar lo registrado.',
++            ),
++            const SizedBox(height: AppSpacing.sm),
++          ],
+           if (_problem case (final title, final message)) ...[
+             InfoBanner.error(
+               key: const Key('books_problem'),
+               title: title,
+               message: message,
+             ),
+-            const SizedBox(height: AppSpacing.lg),
+-          ],
+-          // El resumen solo se ve si hay con que calcularlo; contra el core
+-          // no hay cierre del mes, asi que tampoco su aviso.
+-          if (detail != null) ...[
+-            if (!data.detailFromBooks) ...[
+-              BookStatusBanner(
+-                detail: detail,
+-                closing: _closing,
+-                onClose: () => _close(detail),
+-              ),
+-              const SizedBox(height: AppSpacing.lg),
+-            ],
+-            BookDeclarationCard(
+-              detail: detail,
+-              fromBooks: data.detailFromBooks,
+-            ),
+-            const SizedBox(height: AppSpacing.xl),
+-          ],
+-          if (data.forma99030 case final form?) ...[
+-            Forma99030Card(form: form),
+-            const SizedBox(height: AppSpacing.md),
+-            VatDeclarationCard(form: form),
+-            const SizedBox(height: AppSpacing.xl),
++            const SizedBox(height: AppSpacing.sm),
+           ],
+-          Wrap(
+-            alignment: WrapAlignment.spaceBetween,
+-            crossAxisAlignment: WrapCrossAlignment.end,
+-            spacing: AppSpacing.sm,
+-            children: [
+-              const Text('Asientos', style: AppTypography.tabSectionTitle),
+-              if (entries.isNotEmpty)
+-                Text(
+-                  entriesLabelCapitalized(entries.length),
+-                  style: AppTypography.cardDescription.copyWith(
+-                    fontWeight: FontWeight.w600,
+-                  ),
+-                ),
+-            ],
+-          ),
+-          const SizedBox(height: AppSpacing.sm),
+           SegmentedChoice<BookKind>(
+             options: const [
+               (BookKind.sales, 'Ventas'),
+@@ -317,15 +329,6 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+           const SizedBox(height: AppSpacing.sm),
+           Text(bookDescription(_kind), style: AppTypography.cardDescription),
+           const SizedBox(height: AppSpacing.sm),
+-          if (_kind == BookKind.purchases) ...[
+-            Form35TxtCard(period: data.period),
+-            const SizedBox(height: AppSpacing.sm),
+-            Form35DeclarationCard(period: data.period),
+-            const SizedBox(height: AppSpacing.sm),
+-          ] else ...[
+-            IgtfDeclarationCard(period: data.period),
+-            const SizedBox(height: AppSpacing.sm),
+-          ],
+           if (book == null)
+             InfoBanner.info(
+               key: const Key('books_unavailable'),
+@@ -339,37 +342,6 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+               },
+             )
+           else ...[
+-            Row(
+-              children: [
+-                Expanded(
+-                  child: Builder(
+-                    builder: (context) => AppButton.secondary(
+-                      key: const Key('books_excel_button'),
+-                      label: 'Excel',
+-                      icon: LucideIcons.download,
+-                      size: AppButtonSize.md,
+-                      onPressed: () => _exportExcel(context, data),
+-                    ),
+-                  ),
+-                ),
+-                const SizedBox(width: AppSpacing.xs),
+-                Expanded(
+-                  child: Builder(
+-                    builder: (context) => AppButton.secondary(
+-                      key: const Key('books_pdf_button'),
+-                      label: 'PDF',
+-                      icon: LucideIcons.fileText,
+-                      size: AppButtonSize.md,
+-                      isLoading: _downloadingPdf,
+-                      onPressed: _downloadingPdf
+-                          ? null
+-                          : () => _exportPdf(context, data),
+-                    ),
+-                  ),
+-                ),
+-              ],
+-            ),
+-            const SizedBox(height: AppSpacing.sm),
+             if (entries.isEmpty)
+               AppCard(
+                 showBorder: true,
+@@ -384,46 +356,134 @@ class _BooksScreenState extends ConsumerState<InvoicingBooksScreen> {
+                 ),
+               )
+             else ...[
+-              AppCard(
+-                padding: EdgeInsets.zero,
+-                showBorder: true,
+-                showShadow: false,
+-                child: ClipRRect(
+-                  borderRadius: BorderRadius.circular(AppRadius.xl),
+-                  child: Column(
+-                    children: [
+-                      for (var i = 0; i < visible.length; i++) ...[
+-                        if (i > 0)
+-                          const Divider(
+-                            height: 1,
+-                            thickness: 1,
+-                            color: AppColors.neutral100,
+-                          ),
+-                        BookEntryRow(
+-                          key: Key('book_entry_${visible[i].id}'),
+-                          entry: visible[i],
+-                          onTap:
+-                              visible[i].entryClass == BookEntryClass.document
+-                              ? () => widget.onDocument?.call(visible[i].id)
+-                              : null,
+-                        ),
+-                      ],
+-                    ],
++              BookSummaryCard(book: book),
++              const SizedBox(height: AppSpacing.sm),
++              Row(
++                children: [
++                  Expanded(
++                    child: AppTextField(
++                      key: const Key('books_search'),
++                      label: 'Buscar en el libro',
++                      hideLabel: true,
++                      hint: 'Documento, control, RIF o nombre',
++                      controller: _search,
++                      prefixIcon: LucideIcons.search,
++                      onChanged: (value) =>
++                          _setFilter(_filter.withQuery(value)),
++                    ),
+                   ),
+-                ),
++                  const SizedBox(width: AppSpacing.xs),
++                  Badge(
++                    isLabelVisible: _filter.sheetCount > 0,
++                    label: Text('${_filter.sheetCount}'),
++                    child: IconButton.outlined(
++                      key: const Key('books_filter_button'),
++                      tooltip: 'Filtros',
++                      constraints: const BoxConstraints.tightFor(
++                        width: 48,
++                        height: 48,
++                      ),
++                      icon: const AppIcon(LucideIcons.slidersHorizontal),
++                      onPressed: _openFilters,
++                    ),
++                  ),
++                ],
+               ),
+-              if (remaining > 0) ...[
++              const SizedBox(height: AppSpacing.sm),
++              if (_filter.isActive) ...[
++                InfoBanner.warning(
++                  key: const Key('books_filter_notice'),
++                  title: 'Los filtros solo afectan la vista',
++                  message:
++                      '${found.length} de ${entriesLabel(entries.length)}. El '
++                      'resumen y los archivos llevan todo el período.',
++                ),
+                 const SizedBox(height: AppSpacing.sm),
+-                ShowMoreButton(
+-                  key: const Key('books_more_button'),
+-                  remaining: remaining,
+-                  pageSize: _pageSize,
+-                  onPressed: () => setState(() => _shown += _pageSize),
++              ],
++              for (final entry in visible) ...[
++                AppCard(
++                  padding: EdgeInsets.zero,
++                  showBorder: true,
++                  showShadow: false,
++                  child: ClipRRect(
++                    borderRadius: BorderRadius.circular(AppRadius.xl),
++                    child: BookEntryRow(
++                      key: Key('book_entry_${entry.id}'),
++                      entry: entry,
++                      onTap: entry.entryClass == BookEntryClass.document
++                          ? () => widget.onDocument?.call(entry.id)
++                          : null,
++                    ),
++                  ),
+                 ),
++                const SizedBox(height: AppSpacing.xs),
+               ],
+-              const SizedBox(height: AppSpacing.xl),
++              const SizedBox(height: AppSpacing.md),
+               BookTotalsSection(book: book),
+             ],
++            const SizedBox(height: AppSpacing.lg),
++            Builder(
++              builder: (context) => AppButton.secondary(
++                key: const Key('books_pdf_button'),
++                label: 'Exportar Libro Oficial (PDF)',
++                icon: LucideIcons.fileText,
++                size: AppButtonSize.md,
++                isLoading: _downloadingPdf,
++                onPressed: _downloadingPdf
++                    ? null
++                    : () => _exportPdf(context, data),
++              ),
++            ),
++            const SizedBox(height: AppSpacing.xs),
++            Builder(
++              builder: (context) => AppButton.secondary(
++                key: const Key('books_excel_button'),
++                label: 'Excel',
++                icon: LucideIcons.download,
++                size: AppButtonSize.md,
++                onPressed: () => _exportExcel(context, data),
++              ),
++            ),
++            const SizedBox(height: AppSpacing.xxs),
++            const Text(
++              'Los archivos llevan el 100 % del período, sin filtros.',
++              style: AppTypography.cardDescription,
++            ),
++          ],
++          const SizedBox(height: AppSpacing.xl),
++          // El resumen solo se ve si hay con que calcularlo; contra el core
++          // no hay cierre del mes, asi que tampoco su aviso.
++          if (detail != null) ...[
++            if (!data.detailFromBooks) ...[
++              BookStatusBanner(
++                detail: detail,
++                closing: _closing,
++                onClose: () => _close(detail),
++              ),
++              const SizedBox(height: AppSpacing.lg),
++            ],
++            BookDeclarationCard(
++              detail: detail,
++              fromBooks: data.detailFromBooks,
++            ),
++            const SizedBox(height: AppSpacing.xl),
++          ],
++          if (data.forma99030 case final form?) ...[
++            Forma99030Card(form: form),
++            const SizedBox(height: AppSpacing.md),
++            VatDeclarationCard(form: form),
++            const SizedBox(height: AppSpacing.xl),
++          ],
++          if (_kind == BookKind.purchases) ...[
++            Form35TxtCard(period: data.period),
++            const SizedBox(height: AppSpacing.sm),
++            Form35DeclarationCard(period: data.period),
++            const SizedBox(height: AppSpacing.sm),
++          ] else ...[
++            IgtfDeclarationCard(period: data.period),
++            const SizedBox(height: AppSpacing.sm),
++          ],
++          if (book != null) ...[
+             if (book.forma30 case final forma30?
+                 when _kind == BookKind.sales) ...[
+               const SizedBox(height: AppSpacing.xl),
+diff --git a/lib/features/invoicing/presentation/widgets/book_entry_row.dart b/lib/features/invoicing/presentation/widgets/book_entry_row.dart
+index 950610e..603fcc8 100644
+--- a/lib/features/invoicing/presentation/widgets/book_entry_row.dart
++++ b/lib/features/invoicing/presentation/widgets/book_entry_row.dart
+@@ -56,91 +56,89 @@ class BookEntryRow extends StatelessWidget {
+           child: Column(
+             crossAxisAlignment: CrossAxisAlignment.start,
+             children: [
++              Wrap(
++                spacing: AppSpacing.xxs,
++                runSpacing: AppSpacing.xxs,
++                children: [
++                  StatusTag(
++                    label: bookEntryTypeLabel(entry.type),
++                    tone: switch (entry.type) {
++                      BookEntryType.debitNote => StatusTone.warning,
++                      BookEntryType.withholdingVoucher => StatusTone.neutral,
++                      _ => StatusTone.info,
++                    },
++                    dot: false,
++                  ),
++                  for (final mark in marks)
++                    StatusTag(label: mark, tone: StatusTone.error, dot: false),
++                ],
++              ),
++              const SizedBox(height: AppSpacing.xs),
++              Text(
++                '${entry.position}. Nº ${entry.number}, '
++                '${formatShortDate(entry.date)}',
++                style: AppTypography.cardDescription,
++              ),
+               Text(
+                 entry.counterpartyName,
+                 maxLines: 1,
+                 overflow: TextOverflow.ellipsis,
+                 style: AppTypography.cardTitle,
+               ),
+-              const SizedBox(height: AppSpacing.xxs),
+-              Row(
+-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+-                children: [
+-                  Flexible(
+-                    child: Text(
+-                      '${entry.position}. Nº ${entry.number}, '
+-                      '${formatShortDate(entry.date)}',
+-                      maxLines: 1,
+-                      overflow: TextOverflow.ellipsis,
+-                      style: AppTypography.cardDescription,
+-                    ),
+-                  ),
+-                  const SizedBox(width: AppSpacing.xs),
+-                  Flexible(
+-                    child: BolivaresAmount(
+-                      cents: cents,
+-                      style: AppTypography.cardTitle.copyWith(
+-                        color: red ? AppColors.error : AppColors.textPrimary,
+-                      ),
+-                    ),
+-                  ),
+-                ],
+-              ),
+-              const SizedBox(height: 2),
+               Text(
+-                voucher
+-                    ? 'IVA retenido de la factura Nº ${reference ?? ''}'
+-                    : 'Base ${formatCentsDigits(amounts.taxableBase)}, '
+-                          'IVA ${formatCentsDigits(amounts.vat)}$untaxed',
++                [
++                  entry.counterpartyTaxId,
++                  if (entry.controlNumber case final control?)
++                    'Control $control',
++                ].join(' · '),
+                 style: AppTypography.cardDescription,
+               ),
+-              if (additional != null)
++              const SizedBox(height: AppSpacing.xs),
++              if (!voucher)
+                 Text(
+-                  additional,
+-                  key: const Key('book_entry_additional'),
++                  'Base ${formatCentsDigits(amounts.taxableBase)}, '
++                  'IVA ${formatCentsDigits(amounts.vat)}$untaxed',
+                   style: AppTypography.cardDescription,
+                 ),
+-              if (withholding != null)
+-                Text(
+-                  withholding,
+-                  key: const Key('book_entry_withholding'),
+-                  style: AppTypography.cardDescription,
+-                ),
+-              if (!voucher && reference != null && !entry.isAnnulmentNote)
++              if (additional != null)
+                 Text(
+-                  'Afecta la factura Nº $reference',
++                  additional,
++                  key: const Key('book_entry_additional'),
+                   style: AppTypography.cardDescription,
+                 ),
+-              if (entry.type != BookEntryType.invoice || marks.isNotEmpty) ...[
+-                const SizedBox(height: AppSpacing.xs),
+-                Wrap(
+-                  spacing: AppSpacing.xxs,
+-                  runSpacing: AppSpacing.xxs,
+-                  children: [
+-                    if (entry.type != BookEntryType.invoice)
+-                      StatusTag(
+-                        label: bookEntryTypeLabel(entry.type),
+-                        tone: switch (entry.type) {
+-                          BookEntryType.debitNote => StatusTone.warning,
+-                          BookEntryType.withholdingVoucher =>
+-                            StatusTone.neutral,
+-                          _ => StatusTone.info,
+-                        },
+-                        dot: false,
+-                      ),
+-                    for (final mark in marks)
+-                      StatusTag(
+-                        label: mark,
+-                        tone: StatusTone.error,
+-                        dot: false,
+-                      ),
+-                  ],
++              Align(
++                alignment: Alignment.centerRight,
++                child: BolivaresAmount(
++                  cents: cents,
++                  style: AppTypography.cardTitle.copyWith(
++                    color: red ? AppColors.error : AppColors.textPrimary,
++                  ),
+                 ),
+-              ],
++              ),
++              if (voucher)
++                _strip('IVA retenido de la factura Nº ${reference ?? ''}')
++              else if (reference != null && !entry.isAnnulmentNote)
++                _strip('Afecta la factura Nº $reference'),
++              if (withholding != null)
++                _strip(withholding, key: const Key('book_entry_withholding')),
+             ],
+           ),
+         ),
+       ),
+     );
+   }
++
++  Widget _strip(String text, {Key? key}) => Container(
++    width: double.infinity,
++    margin: const EdgeInsets.only(top: AppSpacing.xs),
++    padding: const EdgeInsets.symmetric(
++      horizontal: AppSpacing.sm,
++      vertical: AppSpacing.xs,
++    ),
++    decoration: BoxDecoration(
++      color: AppColors.brand50,
++      borderRadius: BorderRadius.circular(8),
++    ),
++    child: Text(text, key: key, style: AppTypography.cardDescription),
++  );
+ }
+diff --git a/lib/features/invoicing/presentation/widgets/book_list_controls.dart b/lib/features/invoicing/presentation/widgets/book_list_controls.dart
+new file mode 100644
+index 0000000..a7e5a25
+--- /dev/null
++++ b/lib/features/invoicing/presentation/widgets/book_list_controls.dart
+@@ -0,0 +1,407 @@
++import 'package:flutter/material.dart';
++import 'package:flutter/services.dart';
++import 'package:seniat/core/theme/app_colors.dart';
++import 'package:seniat/core/theme/app_spacing.dart';
++import 'package:seniat/core/theme/app_typography.dart';
++import 'package:seniat/core/theme/lucide_icons.g.dart';
++import 'package:seniat/core/widgets/app_icon.dart';
++import 'package:seniat/core/widgets/app_bottom_sheet.dart';
++import 'package:seniat/core/widgets/app_button.dart';
++import 'package:seniat/core/widgets/app_card.dart';
++import 'package:seniat/core/widgets/app_text_field.dart';
++import 'package:seniat/core/widgets/segmented_choice.dart';
++import 'package:seniat/features/invoicing/domain/books_logic.dart';
++import 'package:seniat/features/invoicing/domain/entities/book.dart';
++import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
++import 'package:seniat/features/invoicing/presentation/widgets/book_totals_section.dart';
++
++/// El cuerpo de las hojas de los libros, con el margen de la pantalla.
++Widget _sheetBody(List<Widget> children) => Padding(
++  padding: const EdgeInsets.fromLTRB(
++    AppSpacing.screenHorizontal,
++    0,
++    AppSpacing.screenHorizontal,
++    AppSpacing.lg,
++  ),
++  child: Column(
++    crossAxisAlignment: CrossAxisAlignment.stretch,
++    children: children,
++  ),
++);
++
++/// Los totales de todo el periodo, a la vista encima de la lista.
++class BookSummaryCard extends StatelessWidget {
++  /// Crea la tarjeta.
++  const BookSummaryCard({required this.book, super.key});
++
++  /// El libro que se ve.
++  final Book book;
++
++  @override
++  Widget build(BuildContext context) {
++    final totals = book.totals;
++    Widget figure(String label, int cents) => Expanded(
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.start,
++        children: [
++          Text(label, style: AppTypography.cardDescription),
++          FittedBox(
++            fit: BoxFit.scaleDown,
++            alignment: Alignment.centerLeft,
++            child: Text(
++              formatCentsDigits(cents),
++              style: AppTypography.cardTitle,
++            ),
++          ),
++        ],
++      ),
++    );
++    return AppCard(
++      showBorder: true,
++      showShadow: false,
++      child: InkWell(
++        key: const Key('books_summary'),
++        onTap: () => showAppBottomSheet<void>(
++          context,
++          title: 'Resumen de ${periodName(book.period)}',
++          scrollable: true,
++          child: _sheetBody([
++            const Text(
++              '100 % del período: no cambia con la búsqueda ni con las '
++              'páginas (Reglamento de la Ley del IVA, art. 72).',
++              style: AppTypography.cardDescription,
++            ),
++            const SizedBox(height: AppSpacing.md),
++            BookTotalsSection(book: book),
++          ]),
++        ),
++        child: Column(
++          crossAxisAlignment: CrossAxisAlignment.stretch,
++          children: [
++            Text(
++              'Resumen del mes · 100 % del período',
++              style: AppTypography.cardDescription.copyWith(
++                fontWeight: FontWeight.w600,
++              ),
++            ),
++            const SizedBox(height: AppSpacing.xs),
++            Row(
++              children: [
++                figure('Base imponible', totals.taxableBase),
++                const SizedBox(width: AppSpacing.xs),
++                figure('IVA', totals.vat),
++                const SizedBox(width: AppSpacing.xs),
++                figure('Exento', totals.untaxed),
++              ],
++            ),
++            const SizedBox(height: AppSpacing.xs),
++            Text(
++              'Ver resumen completo',
++              style: AppTypography.cardDescription.copyWith(
++                color: AppColors.brand700,
++                fontWeight: FontWeight.w700,
++              ),
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++/// Abre la hoja de filtros y devuelve el filtro elegido, o `null` si se
++/// cierra sin aplicar.
++Future<BookFilter?> showBookFilterSheet(
++  BuildContext context,
++  BookFilter current,
++) => showAppBottomSheet<BookFilter>(
++  context,
++  title: 'Filtrar documentos',
++  scrollable: true,
++  child: _FilterForm(current),
++);
++
++class _FilterForm extends StatefulWidget {
++  const _FilterForm(this.current);
++
++  final BookFilter current;
++
++  @override
++  State<_FilterForm> createState() => _FilterFormState();
++}
++
++class _FilterFormState extends State<_FilterForm> {
++  late final _number = TextEditingController(text: widget.current.number);
++  late final _control = TextEditingController(text: widget.current.control);
++  late final _taxId = TextEditingController(text: widget.current.taxId);
++  late final _name = TextEditingController(text: widget.current.name);
++  late BookEntryType? _type = widget.current.type;
++  late bool _annulled = widget.current.onlyAnnulled;
++
++  @override
++  void dispose() {
++    _number.dispose();
++    _control.dispose();
++    _taxId.dispose();
++    _name.dispose();
++    super.dispose();
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    Widget choice(String label, bool selected, VoidCallback onTap) =>
++        ChoiceChip(
++          label: Text(label),
++          selected: selected,
++          onSelected: (_) => setState(onTap),
++        );
++    return _sheetBody([
++      AppTextField(label: 'N° de documento', controller: _number),
++      const SizedBox(height: AppSpacing.sm),
++      AppTextField(label: 'N° de control', controller: _control),
++      const SizedBox(height: AppSpacing.sm),
++      AppTextField(label: 'RIF', controller: _taxId),
++      const SizedBox(height: AppSpacing.sm),
++      AppTextField(label: 'Razón social o nombre', controller: _name),
++      const SizedBox(height: AppSpacing.md),
++      Wrap(
++        spacing: AppSpacing.xs,
++        runSpacing: AppSpacing.xxs,
++        children: [
++          for (final type in [
++            BookEntryType.invoice,
++            BookEntryType.creditNote,
++            BookEntryType.debitNote,
++          ])
++            choice(
++              bookEntryTypeLabel(type),
++              _type == type,
++              () => _type = _type == type ? null : type,
++            ),
++          choice('Solo anuladas', _annulled, () => _annulled = !_annulled),
++        ],
++      ),
++      const SizedBox(height: AppSpacing.sm),
++      const Text(
++        'Los filtros solo afectan la vista. El resumen y los archivos '
++        'llevan todo el período.',
++        style: AppTypography.cardDescription,
++      ),
++      const SizedBox(height: AppSpacing.md),
++      Row(
++        children: [
++          Expanded(
++            child: AppButton.secondary(
++              key: const Key('books_filter_clear'),
++              label: 'Limpiar',
++              onPressed: () =>
++                  Navigator.of(context)
++                      .pop(BookFilter(query: widget.current.query)),
++            ),
++          ),
++          const SizedBox(width: AppSpacing.xs),
++          Expanded(
++            child: AppButton.primary(
++              key: const Key('books_filter_apply'),
++              label: 'Aplicar',
++              onPressed: () => Navigator.of(context).pop(
++                BookFilter(
++                  query: widget.current.query,
++                  number: _number.text,
++                  control: _control.text,
++                  taxId: _taxId.text,
++                  name: _name.text,
++                  type: _type,
++                  onlyAnnulled: _annulled,
++                ),
++              ),
++            ),
++          ),
++        ],
++      ),
++    ]);
++  }
++}
++
++/// Barra de paginas, fija al pie: Anterior, selector y Siguiente.
++class BookPager extends StatelessWidget {
++  /// Crea la barra.
++  const BookPager({
++    required this.page,
++    required this.pageSize,
++    required this.total,
++    required this.onChanged,
++    super.key,
++  });
++
++  /// Pagina que se ve, desde 0.
++  final int page;
++
++  /// Asientos por pagina.
++  final int pageSize;
++
++  /// Asientos que hay (con el filtro puesto).
++  final int total;
++
++  /// Avisa la pagina y el tamaño elegidos.
++  final void Function(int page, int pageSize) onChanged;
++
++  /// Cuantas paginas salen.
++  int get pages => total == 0 ? 1 : (total + pageSize - 1) ~/ pageSize;
++
++  Future<void> _pick(BuildContext context) async {
++    final picked = await showAppBottomSheet<(int, int)>(
++      context,
++      title: 'Ir a otra página',
++      scrollable: true,
++      child: _PagePicker(page: page, pageSize: pageSize, total: total),
++    );
++    if (picked != null) onChanged(picked.$1, picked.$2);
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final from = page * pageSize + 1;
++    final to = from + pageSize - 1 > total ? total : from + pageSize - 1;
++    return DecoratedBox(
++      decoration: const BoxDecoration(
++        color: AppColors.surfaceWhite,
++        border: Border(top: BorderSide(color: AppColors.neutral100)),
++      ),
++      child: Padding(
++        padding: const EdgeInsets.fromLTRB(
++          AppSpacing.screenHorizontal,
++          AppSpacing.xs,
++          AppSpacing.screenHorizontal,
++          AppSpacing.sm,
++        ),
++        child: Column(
++          mainAxisSize: MainAxisSize.min,
++          children: [
++            Text(
++              '$from–$to de $total asientos',
++              style: AppTypography.cardDescription,
++            ),
++            const SizedBox(height: AppSpacing.xxs),
++            Row(
++              children: [
++                IconButton.outlined(
++                  key: const Key('books_page_previous'),
++                  tooltip: 'Anterior',
++                  iconSize: 22,
++                  constraints: const BoxConstraints.tightFor(
++                    width: 56,
++                    height: 48,
++                  ),
++                  icon: const AppIcon(LucideIcons.chevronLeft),
++                  onPressed: page == 0
++                      ? null
++                      : () => onChanged(page - 1, pageSize),
++                ),
++                const SizedBox(width: AppSpacing.xs),
++                Expanded(
++                  child: AppButton.secondary(
++                    key: const Key('books_page_picker'),
++                    label: 'Pág. ${page + 1} de $pages',
++                    size: AppButtonSize.md,
++                    onPressed: () => _pick(context),
++                  ),
++                ),
++                const SizedBox(width: AppSpacing.xs),
++                IconButton.filled(
++                  key: const Key('books_page_next'),
++                  tooltip: 'Siguiente',
++                  iconSize: 22,
++                  constraints: const BoxConstraints.tightFor(
++                    width: 56,
++                    height: 48,
++                  ),
++                  icon: const AppIcon(LucideIcons.chevronRight),
++                  onPressed: page >= pages - 1
++                      ? null
++                      : () => onChanged(page + 1, pageSize),
++                ),
++              ],
++            ),
++          ],
++        ),
++      ),
++    );
++  }
++}
++
++class _PagePicker extends StatefulWidget {
++  const _PagePicker({
++    required this.page,
++    required this.pageSize,
++    required this.total,
++  });
++
++  final int page;
++  final int pageSize;
++  final int total;
++
++  @override
++  State<_PagePicker> createState() => _PagePickerState();
++}
++
++class _PagePickerState extends State<_PagePicker> {
++  late final _page = TextEditingController(text: '${widget.page + 1}');
++  late int _size = widget.pageSize;
++
++  @override
++  void dispose() {
++    _page.dispose();
++    super.dispose();
++  }
++
++  int get _pages => widget.total == 0 ? 1 : (widget.total + _size - 1) ~/ _size;
++
++  void _go(int page) =>
++      Navigator.of(context).pop((page.clamp(0, _pages - 1), _size));
++
++  @override
++  Widget build(BuildContext context) {
++    return _sheetBody([
++      Row(
++        children: [
++          Expanded(
++            child: AppButton.secondary(
++              label: 'Primera',
++              onPressed: () => _go(0),
++            ),
++          ),
++          const SizedBox(width: AppSpacing.xs),
++          Expanded(
++            child: AppButton.secondary(
++              label: 'Última ($_pages)',
++              onPressed: () => _go(_pages - 1),
++            ),
++          ),
++        ],
++      ),
++      const SizedBox(height: AppSpacing.md),
++      AppTextField(
++        label: 'Número de página (1 a $_pages)',
++        controller: _page,
++        keyboardType: TextInputType.number,
++        inputFormatters: [FilteringTextInputFormatter.digitsOnly],
++      ),
++      const SizedBox(height: AppSpacing.md),
++      const Text('Registros por página', style: AppTypography.cardTitle),
++      const SizedBox(height: AppSpacing.xs),
++      SegmentedChoice<int>(
++        options: const [(20, '20'), (50, '50')],
++        selected: _size,
++        onSelected: (size) => setState(() => _size = size),
++        keyOf: (size) => 'books_page_size_$size',
++      ),
++      const SizedBox(height: AppSpacing.md),
++      AppButton.primary(
++        key: const Key('books_page_go'),
++        label: 'Ir a la página',
++        onPressed: () => _go((int.tryParse(_page.text) ?? 1) - 1),
++      ),
++    ]);
++  }
++}
+diff --git a/test/features/invoicing/presentation/books_screen_test.dart b/test/features/invoicing/presentation/books_screen_test.dart
+index 3950911..0fe0901 100644
+--- a/test/features/invoicing/presentation/books_screen_test.dart
++++ b/test/features/invoicing/presentation/books_screen_test.dart
+@@ -205,6 +205,12 @@ void main() {
+       expect(find.byKey(const Key('forma99030_card')), findsNothing);
+ 
+       await _selectOctober(tester);
++      await tester.scrollUntilVisible(
++        find.byKey(const Key('forma99030_card')),
++        400,
++        scrollable: find.byType(Scrollable).first,
++      );
++      await tester.pumpAndSettle(const Duration(seconds: 1));
+ 
+       expect(find.byKey(const Key('forma99030_card')), findsOneWidget);
+       expect(find.textContaining('forma 99030 · Octubre 2026'), findsOneWidget);
+@@ -262,6 +268,56 @@ void main() {
+     });
+   });
+ 
++  group('búsqueda, resumen y páginas', () {
++    testWidgets('buscar recorta la lista y avisa que solo afecta la vista', (
++      tester,
++    ) async {
++      await _pump(tester);
++      await _selectOctober(tester);
++      final first = salesOctober().entries.first;
++
++      await tester.enterText(
++        find.descendant(
++          of: find.byKey(const Key('books_search')),
++          matching: find.byType(TextField),
++        ),
++        first.number,
++      );
++      await tester.pumpAndSettle();
++
++      expect(find.byKey(const Key('books_filter_notice')), findsOneWidget);
++      expect(find.text('Los filtros solo afectan la vista'), findsOneWidget);
++      expect(find.byKey(Key('book_entry_${first.id}')), findsOneWidget);
++      // El resumen sigue siendo el de todo el período.
++      expect(find.text('Bs. 318.260,00'), findsOneWidget);
++    });
++
++    testWidgets('el resumen está encima de la lista y abre completo', (
++      tester,
++    ) async {
++      await _pump(tester);
++      await _selectOctober(tester);
++
++      await tester.tap(find.byKey(const Key('books_summary')));
++      await tester.pumpAndSettle();
++
++      expect(find.text('Resumen de Octubre 2026'), findsOneWidget);
++    });
++
++    testWidgets('la barra de páginas no tiene a dónde ir con una sola', (
++      tester,
++    ) async {
++      await _pump(tester);
++      await _selectOctober(tester);
++
++      expect(find.text('Pág. 1 de 1'), findsOneWidget);
++      final next = tester.widget<IconButton>(
++        find.byKey(const Key('books_page_next')),
++      );
++      expect(next.onPressed, isNull);
++    });
++  });
++
+   group('exportar', () {
+     testWidgets('Excel comparte el .xlsx con el nombre del mes', (
+       tester,
+-- 
+2.56.1.windows.1
+

@@ -6,6 +6,8 @@
 // RIF del token, y devuelve lo que ese manejador devuelve. Las rutas `/api/invoicing/**` NO se reenvían en modo proxy
 // (FACTURADOR_URL): el core real ya está detrás del gateway con JWT; el proxy sigue siendo solo para `/api/v1`.
 import { buscarContribuyente, datosPadron, directorio, listar, libroDelCore, forma99030Del, declaracionIvaDel, presentarDeclaracionIva, declaracionRetencionesDel, presentarDeclaracionRetenciones, declaracionIgtfDel, presentarDeclaracionIgtf, retencionIslrDe, calculoRetencionIslr, emitirRetencionIslr, declaracionDppDel, calcularDeclaracionDpp, presentarDeclaracionDpp, opcionesRentaDel, iniciarRenta, guardarRenta, presentarRenta, retencionesDelCore, ReglaNegocio, problem } from './facturador.mjs'
+import { salesBook, purchaseBook } from './libros-ejemplo.mjs'
+import { libroPdf } from './libros-pdf.mjs'
 import * as despachos from './despachos.mjs'
 import * as catalogo from './catalogo.mjs'
 import * as logo from './logo.mjs'
@@ -244,12 +246,32 @@ export function resolver(store, { method, path, query, body, headers = {} }, cla
   }
 
   // Libros de ventas y de compras con el contrato real del core (GET /api/v1/me/libros/ventas|compras).
+  // PDF del libro: período completo, con los mismos datos (reales o de ejemplo) que ve la pantalla.
+  if (method === 'GET' && (m = path.match(/^\/api\/invoicing\/books\/(sales|purchases)\/pdf$/))) {
+    const ventas = m[1] === 'sales'
+    const instance = `/api/v1/me/libros/${ventas ? 'ventas' : 'compras'}/pdf`
+    try {
+      const periodo = query.get('periodo')
+      if (!periodo) return { respuesta: invalida({ periodo: 'es obligatorio (AAAAMM)' }, instance) }
+      let libro = libroDelCore(store, rif, ventas ? 'VENTAS' : 'COMPRAS', periodo)
+      if (!libro.renglones.length) libro = { ...(ventas ? salesBook : purchaseBook)(libro.rif, periodo), ejemplo: true }
+      const nombre = `libro-${ventas ? 'ventas' : 'compras'}-${periodo}${libro.ejemplo ? '-EJEMPLO' : ''}.pdf`
+      return { respuesta: { status: 200, type: 'application/pdf', body: libroPdf(libro, ventas, periodo), headers: { ...NO_STORE, 'content-disposition': `attachment; filename="${nombre}"` } } }
+    } catch (e) {
+      if (e instanceof ReglaNegocio) return { respuesta: problem(e, instance) }
+      throw e
+    }
+  }
+
   if (method === 'GET' && (m = path.match(/^\/api\/invoicing\/books\/(sales|purchases)$/))) {
     const instance = `/api/v1/me/libros/${m[1] === 'sales' ? 'ventas' : 'compras'}`
     try {
       const periodo = query.get('periodo')
       if (!periodo) return { respuesta: invalida({ periodo: 'es obligatorio (AAAAMM)' }, instance) }
-      return { respuesta: { status: 200, json: libroDelCore(store, rif, m[1] === 'sales' ? 'VENTAS' : 'COMPRAS', periodo), headers: NO_STORE } }
+      let libro = libroDelCore(store, rif, m[1] === 'sales' ? 'VENTAS' : 'COMPRAS', periodo)
+      // Mes sin documentos: el mismo ejemplo de la Web (mock/books.mjs), marcado para que la app avise que no son reales.
+      if (!libro.renglones.length) libro = { ...(m[1] === 'sales' ? salesBook : purchaseBook)(libro.rif, periodo), ejemplo: true }
+      return { respuesta: { status: 200, json: libro, headers: NO_STORE } }
     } catch (e) {
       if (e instanceof ReglaNegocio) return { respuesta: problem(e, instance) }
       throw e

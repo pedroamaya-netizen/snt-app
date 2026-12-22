@@ -1,5 +1,6 @@
 import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
 import 'package:seniat/features/invoicing/data/dtos/forma30_dto.dart';
+import 'package:seniat/features/invoicing/domain/books_logic.dart';
 import 'package:seniat/features/invoicing/domain/entities/book.dart';
 import 'package:seniat/features/invoicing/domain/entities/fiscal_document.dart';
 
@@ -38,17 +39,23 @@ abstract final class SalesBookDto {
   /// El libro de ventas del mes.
   static Book book(Map<String, dynamic> json) {
     final periodo = json['periodo']! as Map<String, dynamic>;
+    final example = json['ejemplo'] == true;
+    final entries = _entries(json['renglones']! as List<dynamic>);
     return Book(
+      isExample: example,
       taxId: json['rif']! as String,
       kind: BookKind.sales,
       period: periodo['codigo']! as String,
       state: PeriodState.open,
       count: (json['documentos']! as num).toInt(),
-      totals: _totals(
-        json['totales']! as Map<String, dynamic>,
-        json['resumen']! as Map<String, dynamic>,
-      ),
-      entries: _entries(json['renglones']! as List<dynamic>),
+      // El ejemplo trae los montos por renglon: los totales salen de ellos.
+      totals: example
+          ? sumBookAmounts(entries)
+          : _totals(
+              json['totales']! as Map<String, dynamic>,
+              json['resumen']! as Map<String, dynamic>,
+            ),
+      entries: entries,
       fiscalDebit: _centsOrNull(
         (json['resumen']! as Map<String, dynamic>)['debitoFiscalTotal'],
       ),
@@ -83,19 +90,14 @@ abstract final class SalesBookDto {
     Map<String, dynamic> resumen,
   ) {
     int both(String column) =>
-        [
-          totales['contribuyente'],
-          totales['noContribuyente'],
-        ].whereType<Map<String, dynamic>>().fold(
-          0,
-          (sum, block) => sum + _centsOrZero(block[column]),
-        );
+        [totales['contribuyente'], totales['noContribuyente']]
+            .whereType<Map<String, dynamic>>()
+            .fold(0, (sum, block) => sum + _centsOrZero(block[column]));
     int baseOf(String rate) => _centsOrZero(
       (resumen[rate] as Map<String, dynamic>?)?['baseImponible'],
     );
-    int debitOf(String rate) => _centsOrZero(
-      (resumen[rate] as Map<String, dynamic>?)?['debitoFiscal'],
-    );
+    int debitOf(String rate) =>
+        _centsOrZero((resumen[rate] as Map<String, dynamic>?)?['debitoFiscal']);
     final base31 = baseOf('alicuotaGeneralAdicional');
     final vat31 = debitOf('alicuotaGeneralAdicional');
     final (general31, additional31) = additionalSplit(
@@ -164,32 +166,64 @@ BookEntry _entry(List<Map<String, dynamic>> rows, BookRowColumns columns) {
   final first = rows.first;
   final creditNote = first['numeroNotaCredito'] as String?;
   final debitNote = first['numeroNotaDebito'] as String?;
-  final type = creditNote != null
+  final zReport = first['numeroReporteZ'] as String?;
+  final importForm = first['numeroPlanillaImportacion'] as String?;
+  final type = zReport != null
+      ? BookEntryType.zReport
+      : importForm != null
+      ? BookEntryType.importForm
+      : creditNote != null
       ? BookEntryType.creditNote
       : debitNote != null
       ? BookEntryType.debitNote
       : BookEntryType.invoice;
   final transaction = first['tipoTransaccion'] as Map<String, dynamic>?;
   final withholdingDate = first[columns.withholdingDate] as String?;
+  final withholding = first['numeroComprobanteRetencion'] as String?;
+  final taxId = first['rif']! as String;
+  final flagged = first['anulada'] == true;
+  final amounts = flagged
+      ? const BookAmounts()
+      : _amounts(rows, columns, negative: type == BookEntryType.creditNote);
   return BookEntry(
     position: (first['numeroOperacion']! as num).toInt(),
     id: first['documentoId']! as String,
     entryClass: BookEntryClass.document,
     type: type,
-    number: creditNote ?? debitNote ?? first['numeroFactura']! as String,
+    number:
+        zReport ??
+        importForm ??
+        creditNote ??
+        debitNote ??
+        first['numeroFactura']! as String,
     controlNumber: first['numeroControl'] as String?,
     date: parseCaracasDay(first['fecha']! as String),
-    counterpartyTaxId: first['rif']! as String,
+    counterpartyTaxId: taxId,
     counterpartyName: first['nombre']! as String,
     affectsNumber: first['numeroDocumentoAfectado'] as String?,
     // Tipo 03 del formato: la nota anula la operacion.
     isAnnulmentNote: transaction?['codigo'] == '03',
-    amounts: _amounts(rows, columns),
-    withholdingNumber: first['numeroComprobanteRetencion'] as String?,
+    // El core manda la factura anulada con todos sus montos en cero.
+    annulled:
+        flagged ||
+        (type == BookEntryType.invoice &&
+            amounts.total == 0 &&
+            amounts.taxableBase == 0 &&
+            amounts.untaxed == 0),
+    amounts: amounts,
+    withholdingNumber: withholding,
     withholdingDate: withholdingDate == null
         ? null
         : parseCaracasDay(withholdingDate),
     additionalRateLabel: _additionalLabel(rows),
+    // Sin el dato del core: RIF juridico o con retencion, como la web.
+    taxpayer: switch (first['contribuyente']) {
+      final bool value => value,
+      _ => RegExp('^[JGC]').hasMatch(taxId) || withholding != null,
+    },
+    invoiceRange: zReport == null
+        ? null
+        : 'Facturas ${first['facturaDesde']} a ${first['facturaHasta']}',
   );
 }
 
@@ -204,31 +238,44 @@ String? _additionalLabel(List<Map<String, dynamic>> rows) {
   return null;
 }
 
-BookAmounts _amounts(List<Map<String, dynamic>> rows, BookRowColumns columns) {
+BookAmounts _amounts(
+  List<Map<String, dynamic>> rows,
+  BookRowColumns columns, {
+  required bool negative,
+}) {
   var total = 0;
   var exempt = 0;
   var exonerated = 0;
   var notSubject = 0;
   var withheld = 0;
+  var exported = 0;
   final base = <int, int>{};
   final vat = <int, int>{};
   var general31 = 0;
+  // Una nota de credito resta, venga el monto con o sin signo.
+  int signed(Object? value) {
+    final cents = _centsOrZero(value);
+    return negative ? -cents.abs() : cents;
+  }
+
   var additional31 = 0;
   for (final row in rows) {
-    total += _centsOrZero(row[columns.total]);
-    exempt += _centsOrZero(row['exentas']);
+    exported += signed(row['exportacion']);
+    notSubject += signed(row['sinDerechoCredito']);
+    total += signed(row[columns.total]);
+    exempt += signed(row['exentas']);
     for (final key in columns.exonerated) {
-      exonerated += _centsOrZero(row[key]);
+      exonerated += signed(row[key]);
     }
     for (final key in columns.notSubject) {
-      notSubject += _centsOrZero(row[key]);
+      notSubject += signed(row[key]);
     }
     withheld += _centsOrZero(row['ivaRetenido']);
     final rate = row['alicuota'];
     if (rate == null) continue;
     final key = (rate as num).round();
-    final rowBase = _centsOrZero(row['baseImponible']);
-    final rowVat = _centsOrZero(row['impuesto']);
+    final rowBase = signed(row['baseImponible']);
+    final rowVat = signed(row['impuesto']);
     base[key] = (base[key] ?? 0) + rowBase;
     vat[key] = (vat[key] ?? 0) + rowVat;
     if (key == 31) {
@@ -240,6 +287,7 @@ BookAmounts _amounts(List<Map<String, dynamic>> rows, BookRowColumns columns) {
   }
   return BookAmounts(
     total: total,
+    exported: exported,
     exempt: exempt,
     exonerated: exonerated,
     notSubject: notSubject,

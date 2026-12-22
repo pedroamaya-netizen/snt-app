@@ -162,6 +162,8 @@ String bookEntryTypeLabel(BookEntryType type) => switch (type) {
   BookEntryType.creditNote => 'Nota de crédito',
   BookEntryType.debitNote => 'Nota de débito',
   BookEntryType.withholdingVoucher => 'Comprobante de retención',
+  BookEntryType.zReport => 'Reporte Z',
+  BookEntryType.importForm => 'Planilla de importación',
 };
 
 /// `Afecta la factura Nº 000052` para una nota; `Factura Nº 000049` para
@@ -521,4 +523,129 @@ String? bookWithholdingText(BookEntry entry) {
   final when = date == null ? '' : ' del ${formatShortDate(date)}';
   return 'Retención: comprobante Nº $number$when, IVA retenido '
       '${formatCentsDigits(entry.amounts.withheld)}';
+}
+
+/// El filtro por tipo de los libros, como en la web.
+enum BookTypeFilter {
+  /// Sin filtrar.
+  all('Todos'),
+
+  /// Solo facturas.
+  invoices('Facturas'),
+
+  /// Solo notas de credito.
+  creditNotes('Notas de crédito'),
+
+  /// Solo notas de debito.
+  debitNotes('Notas de débito'),
+
+  /// Solo anuladas.
+  annulled('Anuladas'),
+
+  /// Solo con comprobante de retencion.
+  withholding('Con retención');
+
+  const BookTypeFilter(this.label);
+
+  /// Texto del chip.
+  final String label;
+}
+
+/// [value] sin acentos ni mayusculas, para buscar.
+String plainSearch(String value) {
+  const from = 'áàäâãéèëêíìïîóòöôõúùüûñç';
+  const to = 'aaaaaeeeeiiiiooooouuuunc';
+  return value.toLowerCase().split('').map((c) {
+    final i = from.indexOf(c);
+    return i < 0 ? c : to[i];
+  }).join();
+}
+
+/// El RIF como `J-40123456-7`; `—` para el consumidor final sin RIF.
+String formatBookTaxId(String value) {
+  final raw = value.trim().toUpperCase();
+  if (raw.isEmpty || raw == '-1') return '—';
+  final match = RegExp(r'^([VEJGPC])(\d{8})(\d)$')
+      .firstMatch(raw.replaceAll('-', ''));
+  return match == null ? raw : '${match[1]}-${match[2]}-${match[3]}';
+}
+
+/// Lo que se busca en el libro que se ve. Solo cambia la vista: el resumen
+/// y el Libro Oficial llevan siempre todo el periodo.
+class BookFilter {
+  /// Crea el filtro.
+  const BookFilter({this.query = '', this.type = BookTypeFilter.all});
+
+  /// Numero, control, RIF, nombre, documento afectado o comprobante.
+  final String query;
+
+  /// Tipo elegido.
+  final BookTypeFilter type;
+
+  /// Si hay algo que recorte la lista.
+  bool get isActive => query.trim().isNotEmpty || type != BookTypeFilter.all;
+
+  /// Si [entry] cumple el filtro.
+  bool matches(BookEntry entry) {
+    final fits = switch (type) {
+      BookTypeFilter.all => true,
+      BookTypeFilter.invoices => entry.type == BookEntryType.invoice,
+      BookTypeFilter.creditNotes => entry.type == BookEntryType.creditNote,
+      BookTypeFilter.debitNotes => entry.type == BookEntryType.debitNote,
+      BookTypeFilter.annulled => entry.annulled,
+      BookTypeFilter.withholding => entry.withholdingNumber != null,
+    };
+    final wanted = plainSearch(query).trim();
+    if (!fits || wanted.isEmpty) return fits;
+    return plainSearch(
+      [
+        entry.number,
+        entry.controlNumber ?? '',
+        entry.counterpartyTaxId,
+        formatBookTaxId(entry.counterpartyTaxId),
+        entry.counterpartyName,
+        entry.affectsNumber ?? '',
+        entry.withholdingNumber ?? '',
+        bookEntryTypeLabel(entry.type),
+      ].join(' '),
+    ).contains(wanted);
+  }
+}
+
+/// La suma de los montos de [entries].
+BookAmounts sumBookAmounts(Iterable<BookEntry> entries) {
+  int sum(int Function(BookAmounts a) of) =>
+      entries.fold(0, (total, e) => total + of(e.amounts));
+  return BookAmounts(
+    total: sum((a) => a.total),
+    exempt: sum((a) => a.exempt),
+    exonerated: sum((a) => a.exonerated),
+    notSubject: sum((a) => a.notSubject),
+    exported: sum((a) => a.exported),
+    base16: sum((a) => a.base16),
+    vat16: sum((a) => a.vat16),
+    base8: sum((a) => a.base8),
+    vat8: sum((a) => a.vat8),
+    base31: sum((a) => a.base31),
+    vat31: sum((a) => a.vat31),
+    vat31General: sum((a) => a.vat31General),
+    vat31Additional: sum((a) => a.vat31Additional),
+    withheld: sum((a) => a.withheld),
+  );
+}
+
+/// [book] con solo los asientos que pasan [filter], para el archivo de la
+/// vista filtrada.
+Book filteredBook(Book book, BookFilter filter) {
+  final entries = book.entries.where(filter.matches).toList();
+  return Book(
+    taxId: book.taxId,
+    kind: book.kind,
+    period: book.period,
+    state: book.state,
+    count: entries.length,
+    totals: sumBookAmounts(entries),
+    entries: entries,
+    isExample: book.isExample,
+  );
 }

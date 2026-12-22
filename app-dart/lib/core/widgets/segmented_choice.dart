@@ -158,15 +158,18 @@ class _Option extends StatelessWidget {
               child: Center(
                 child: Padding(
                   padding: EdgeInsets.symmetric(horizontal: padding),
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: style.copyWith(
-                      color: isSelected
-                          ? AppColors.brand900
-                          : AppColors.textSecondary,
+                  // Un rotulo largo se achica antes que cortarse.
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      textAlign: TextAlign.center,
+                      style: style.copyWith(
+                        color: isSelected
+                            ? AppColors.brand900
+                            : AppColors.textSecondary,
+                      ),
                     ),
                   ),
                 ),

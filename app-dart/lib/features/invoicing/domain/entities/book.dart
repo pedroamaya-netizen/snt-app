@@ -59,6 +59,12 @@ enum BookEntryType {
 
   /// Comprobante de retencion del IVA.
   withholdingVoucher,
+
+  /// Reporte Z de una maquina fiscal: el resumen de ventas del dia.
+  zReport,
+
+  /// Planilla de importacion (compras).
+  importForm,
 }
 
 /// Una columna de montos de los libros (Reglamento de la Ley del IVA,
@@ -75,6 +81,9 @@ enum BookAmountColumn {
 
   /// No sujeto.
   notSubject('NO SUJETO'),
+
+  /// Ventas de exportacion.
+  exported('EXPORTACIÓN'),
 
   /// Base imponible al 16 %.
   base16('BASE 16 %'),
@@ -124,7 +133,11 @@ class BookAmounts {
     this.vat31General = 0,
     this.vat31Additional = 0,
     this.withheld = 0,
+    this.exported = 0,
   });
+
+  /// Ventas de exportacion.
+  final int exported;
 
   /// Total con IVA, sin IGTF.
   final int total;
@@ -169,6 +182,7 @@ class BookAmounts {
   /// El monto de [column].
   int of(BookAmountColumn column) => switch (column) {
     BookAmountColumn.total => total,
+    BookAmountColumn.exported => exported,
     BookAmountColumn.exempt => exempt,
     BookAmountColumn.exonerated => exonerated,
     BookAmountColumn.notSubject => notSubject,
@@ -214,7 +228,15 @@ class BookEntry {
     this.withholdingNumber,
     this.withholdingDate,
     this.additionalRateLabel,
+    this.taxpayer = true,
+    this.invoiceRange,
   });
+
+  /// Si el comprador es contribuyente (ventas).
+  final bool taxpayer;
+
+  /// Reporte Z: de que factura a que factura va.
+  final String? invoiceRange;
 
   /// Lugar en el libro (1 a n, por fecha).
   final int position;
@@ -291,7 +313,11 @@ class Book {
     this.withheldByBuyers,
     this.deductibleCredit,
     this.forma30,
+    this.isExample = false,
   });
+
+  /// Datos de ejemplo: no son documentos reales.
+  final bool isExample;
 
   /// RIF del titular, sin guiones.
   final String taxId;

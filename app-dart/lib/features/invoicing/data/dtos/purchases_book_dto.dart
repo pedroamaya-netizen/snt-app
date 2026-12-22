@@ -1,5 +1,6 @@
 import 'package:seniat/features/invoicing/data/dtos/book_dto.dart';
 import 'package:seniat/features/invoicing/data/dtos/sales_book_dto.dart';
+import 'package:seniat/features/invoicing/domain/books_logic.dart';
 import 'package:seniat/features/invoicing/domain/entities/book.dart';
 
 /// Mapeo del libro de compras del core-facturador
@@ -13,20 +14,25 @@ abstract final class PurchasesBookDto {
   /// El libro de compras del mes.
   static Book book(Map<String, dynamic> json) {
     final periodo = json['periodo']! as Map<String, dynamic>;
+    final example = json['ejemplo'] == true;
+    final entries = bookEntriesFromRows(
+      json['renglones']! as List<dynamic>,
+      _columns,
+    );
     return Book(
+      isExample: example,
       taxId: json['rif']! as String,
       kind: BookKind.purchases,
       period: periodo['codigo']! as String,
       state: PeriodState.open,
       count: (json['documentos']! as num).toInt(),
-      totals: _totals(
-        json['totales']! as Map<String, dynamic>,
-        json['resumen']! as Map<String, dynamic>,
-      ),
-      entries: bookEntriesFromRows(
-        json['renglones']! as List<dynamic>,
-        _columns,
-      ),
+      totals: example
+          ? sumBookAmounts(entries)
+          : _totals(
+              json['totales']! as Map<String, dynamic>,
+              json['resumen']! as Map<String, dynamic>,
+            ),
+      entries: entries,
       deductibleCredit: _deductible(json['resumen']! as Map<String, dynamic>),
     );
   }

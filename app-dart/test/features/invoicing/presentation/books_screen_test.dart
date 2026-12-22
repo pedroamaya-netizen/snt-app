@@ -9,10 +9,12 @@ import 'package:seniat/core/profile/session_taxpayer.dart';
 import 'package:seniat/core/profile/taxpayer_identity.dart';
 import 'package:seniat/core/theme/app_colors.dart';
 import 'package:seniat/core/theme/app_theme.dart';
+import 'package:seniat/core/widgets/app_button.dart';
 import 'package:seniat/features/invoicing/domain/entities/book.dart';
 import 'package:seniat/features/invoicing/domain/entities/forma99030.dart';
 import 'package:seniat/features/invoicing/presentation/books_notifier.dart';
 import 'package:seniat/features/invoicing/presentation/screens/invoicing_books_screen.dart';
+import 'package:seniat/features/invoicing/presentation/widgets/book_entry_row.dart';
 import 'package:seniat/features/invoicing/presentation/widgets/invoicing_skeletons.dart';
 
 import '../../../support/navigation_bar.dart';
@@ -70,6 +72,30 @@ Future<void> _pump(
     return;
   }
   await tester.pumpAndSettle();
+}
+
+Future<void> _show(WidgetTester tester, Key key) async {
+  await tester.scrollUntilVisible(
+    find.byKey(key),
+    400,
+    scrollable: find.byType(Scrollable).first,
+  );
+  await tester.pumpAndSettle(const Duration(seconds: 1));
+}
+
+/// Abre el detalle del primer asiento que lleva `key` adentro.
+Future<bool> _openUntil(WidgetTester tester, Key key) async {
+  final rows = tester.widgetList<BookEntryRow>(find.byType(BookEntryRow));
+  for (final row in rows.toList()) {
+    await tester.ensureVisible(find.byKey(row.key!));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(row.key!));
+    await tester.pumpAndSettle();
+    if (find.byKey(key).evaluate().isNotEmpty) return true;
+    Navigator.of(tester.element(find.text('N° de control'))).pop();
+    await tester.pumpAndSettle();
+  }
+  return false;
 }
 
 Future<void> _selectOctober(WidgetTester tester) async {
@@ -169,6 +195,7 @@ void main() {
       await _selectOctober(tester);
       expect(find.byKey(const Key('books_calculation')), findsNothing);
 
+      await _show(tester, const Key('books_calc_toggle'));
       await tester.tap(find.byKey(const Key('books_calc_toggle')));
       await tester.pumpAndSettle();
 
@@ -180,6 +207,7 @@ void main() {
       expect(find.text('= Cuota del mes'), findsOneWidget);
       expect(find.text('= Saldo a pagar'), findsOneWidget);
 
+      await _show(tester, const Key('books_calc_toggle'));
       await tester.tap(find.byKey(const Key('books_calc_toggle')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('books_calculation')), findsNothing);
@@ -205,6 +233,12 @@ void main() {
       expect(find.byKey(const Key('forma99030_card')), findsNothing);
 
       await _selectOctober(tester);
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('forma99030_card')),
+        400,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle(const Duration(seconds: 1));
 
       expect(find.byKey(const Key('forma99030_card')), findsOneWidget);
       expect(find.textContaining('forma 99030 · Octubre 2026'), findsOneWidget);
@@ -222,7 +256,8 @@ void main() {
       expect(find.text('INVERSIONES LARA 2020, C.A.'), findsWidgets);
       expect(find.text('Nota de crédito'), findsOneWidget);
       expect(find.text('Nota de débito'), findsOneWidget);
-      expect(find.text('Afecta la factura Nº 000001'), findsOneWidget);
+      expect(find.textContaining('con contribuyentes'), findsOneWidget);
+      expect(find.text('N° doc. afectado: 000001'), findsWidgets);
       expect(find.text('PAPELERÍA CENTRAL C.A.'), findsNothing);
 
       await tester.tap(find.byKey(const Key('books_tab_purchases')));
@@ -249,6 +284,10 @@ void main() {
 
       final first = salesOctober().entries.first;
       await tester.tap(find.byKey(Key('book_entry_${first.id}')));
+      await tester.pumpAndSettle();
+      expect(find.text('N° de control'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('book_entry_open')));
+      await tester.pumpAndSettle();
 
       expect(opened, first.id);
     });
@@ -259,6 +298,61 @@ void main() {
 
       expect(find.text('Totales del mes'), findsOneWidget);
       expect(find.text('Bs. 318.260,00'), findsOneWidget);
+    });
+  });
+
+  group('búsqueda, resumen y páginas', () {
+    testWidgets('buscar recorta la lista y avisa que solo afecta la vista', (
+      tester,
+    ) async {
+      await _pump(tester);
+      await _selectOctober(tester);
+      final first = salesOctober().entries.first;
+
+      await tester.enterText(
+        find.descendant(
+          of: find.byKey(const Key('books_search')),
+          matching: find.byType(TextField),
+        ),
+        first.number,
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('books_filter_notice')), findsOneWidget);
+      expect(
+        find.textContaining('Los filtros solo afectan la vista'),
+        findsOneWidget,
+      );
+      expect(find.byKey(Key('book_entry_${first.id}')), findsOneWidget);
+      // El resumen sigue siendo el de todo el período.
+      expect(find.text('Bs. 318.260,00'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('books_filter_clear')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('books_filter_notice')), findsNothing);
+    });
+
+    testWidgets('el resumen del pie se despliega', (tester) async {
+      await _pump(tester);
+      await _selectOctober(tester);
+
+      await tester.tap(find.byKey(const Key('books_summary')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Resumen del período · 100 %'), findsOneWidget);
+      expect(find.text('Débito fiscal'), findsWidgets);
+    });
+
+    testWidgets('la barra de páginas no tiene a dónde ir con una sola', (
+      tester,
+    ) async {
+      await _pump(tester);
+      await _selectOctober(tester);
+
+      expect(find.textContaining('Página 1 de 1'), findsOneWidget);
+      final next = tester.widget<AppButton>(
+        find.byKey(const Key('books_page_next')),
+      );
+      expect(next.onPressed, isNull);
     });
   });
 
@@ -474,6 +568,10 @@ void main() {
       await _selectOctober(tester);
 
       expect(
+        await _openUntil(tester, const Key('book_entry_additional')),
+        isTrue,
+      );
+      expect(
         find.text(
           '16 % + 15 % adic.: base 1.000,00, IVA 16 % 160,00 + 15 % 150,00',
         ),
@@ -491,10 +589,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.text(
-          'Retención: comprobante Nº 20261200000001 del 08/12/2026, IVA '
-          'retenido 232,50',
-        ),
+        await _openUntil(tester, const Key('book_entry_withholding')),
+        isTrue,
+      );
+      expect(find.text('20261200000001'), findsOneWidget);
+      expect(
+        find.text('Comprobante de retención del 08/12/2026'),
         findsOneWidget,
       );
       expect(find.byKey(const Key('forma30_card')), findsNothing);

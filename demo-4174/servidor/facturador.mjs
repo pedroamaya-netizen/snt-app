@@ -4491,9 +4491,17 @@ export function libroDelCore(store, rif, libro, periodo) {
     .sort((a, b) => a.fechaEmision.localeCompare(b.fechaEmision) || a.numero.localeCompare(b.numero))
   const totalCol = ventas ? 'totalVentasConIva' : 'totalComprasConIva'
   const renglones = []
+  // Anulada y su NC «Anulación» en el mismo mes: las dos van en cero (si la NC restara, el total la descontaría sin
+  // haberla sumado). Si la NC es de otro mes, cada una conserva sus montos en el suyo y se compensan entre meses.
+  const esAnulacion = (d) => d.tipo === 'NOTA_CREDITO' && d.motivo === MOTIVO_NC_ANULACION
+  const notasDeAnulacion = new Map([...store.docs.values()].filter(esAnulacion).map((n) => [n.referencia?.id, n]))
+  const seAnulaEnSuMes = (f) => {
+    const n = notasDeAnulacion.get(f?.id)
+    return f?.estado === 'ANULADO' && (!n || periodoDe(n.fechaEmision) === periodoDe(f.fechaEmision))
+  }
   docs.forEach((d, i) => {
-    const anulada = d.estado === 'ANULADO'
-    const s = anulada ? 0 : d.tipo === 'NOTA_CREDITO' ? -1 : 1
+    const enCero = seAnulaEnSuMes(d) || (esAnulacion(d) && seAnulaEnSuMes(store.docs.get(d.referencia?.id)))
+    const s = enCero ? 0 : d.tipo === 'NOTA_CREDITO' ? -1 : 1
     const t = d.totales
     const lineas = []
     if (t.baseGeneral) lineas.push({ alicuota: 16, base: r2(s * t.baseGeneral), iva: r2(s * t.ivaGeneral) })

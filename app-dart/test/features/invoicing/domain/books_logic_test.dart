@@ -236,7 +236,7 @@ void main() {
       expect(lines.first, contains('Libro de Ventas · 10/2026'));
       expect(lines.first, contains('V000000010'));
       expect(lines[1], '');
-      expect(lines[2].split(';'), hasLength(23));
+      expect(lines[2].split(';'), hasLength(24));
       expect(lines[2], startsWith('Nº;Fecha;Tipo;Número'));
       expect(
         lines[2],
