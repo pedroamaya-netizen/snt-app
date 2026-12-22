@@ -79,6 +79,11 @@ abstract final class AppConfig {
   /// usaran (hallazgo SENIAT-MOV-006 del pentest de 2026-11).
   static const bool useFakeAuth = _useFakeAuth && _flavorName == 'dev';
 
+  /// Solo demo publica: el login falso acepta cualquier usuario y clave
+  /// (`DEMO_ANY_LOGIN`). Sin el login falso no hace nada.
+  static const bool demoAnyLogin =
+      bool.fromEnvironment('DEMO_ANY_LOGIN') && useFakeAuth;
+
   /// Si el codigo de demostracion de la interfaz puede estar en el binario.
   ///
   /// Son los textos "Demo: usuario ..., clave ..." y los botones "Simular

@@ -1,7 +1,7 @@
 From 32a65f467e5f998b03d8eda717d01aca2b22762a Mon Sep 17 00:00:00 2001
 From: Pedro Amaya <pedroamaya@3dlinkweb.com>
 Date: Tue, 22 Dec 2026 10:37:39 -0400
-Subject: [PATCH 2/2] Books: tabs with counts, entry detail sheet, type
+Subject: [PATCH 2/3] Books: tabs with counts, entry detail sheet, type
  filters, period summary bar and example books
 
 Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>

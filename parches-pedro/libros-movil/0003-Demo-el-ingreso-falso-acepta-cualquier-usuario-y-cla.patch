@@ -1,0 +1,91 @@
+From 2b7731eb60cddc9af35d983a149ee0a58c80327a Mon Sep 17 00:00:00 2001
+From: Pedro Amaya <pedroamaya@3dlinkweb.com>
+Date: Tue, 22 Dec 2026 12:15:44 -0400
+Subject: [PATCH 3/3] Demo: el ingreso falso acepta cualquier usuario y clave
+ (DEMO_ANY_LOGIN)
+
+Co-Authored-By: Claude Sonnet 5.6 <noreply@anthropic.com>
+---
+ config/dev-demo.json                                |  1 +
+ lib/core/config/app_config.dart                     |  5 +++++
+ lib/features/auth/data/auth_remote_data_source.dart | 12 +++++++++---
+ 3 files changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/config/dev-demo.json b/config/dev-demo.json
+index 786750b..6dee464 100644
+--- a/config/dev-demo.json
++++ b/config/dev-demo.json
+@@ -2,6 +2,7 @@
+   "FLAVOR": "dev",
+   "API_BASE_URL": "http://localhost:4174",
+   "USE_FAKE_AUTH": true,
++  "DEMO_ANY_LOGIN": true,
+   "FACTURACION": true,
+   "HMAC_CLIENT_ID": "saime-integration",
+   "HMAC_CLIENT_SECRET_SAIME": "demo-sin-valor",
+diff --git a/lib/core/config/app_config.dart b/lib/core/config/app_config.dart
+index ccb3c5a..61f8469 100644
+--- a/lib/core/config/app_config.dart
++++ b/lib/core/config/app_config.dart
+@@ -79,6 +79,11 @@ abstract final class AppConfig {
+   /// usaran (hallazgo SENIAT-MOV-006 del pentest de 2026-11).
+   static const bool useFakeAuth = _useFakeAuth && _flavorName == 'dev';
+ 
++  /// Solo demo publica: el login falso acepta cualquier usuario y clave
++  /// (`DEMO_ANY_LOGIN`). Sin el login falso no hace nada.
++  static const bool demoAnyLogin =
++      bool.fromEnvironment('DEMO_ANY_LOGIN') && useFakeAuth;
++
+   /// Si el codigo de demostracion de la interfaz puede estar en el binario.
+   ///
+   /// Son los textos "Demo: usuario ..., clave ..." y los botones "Simular
+diff --git a/lib/features/auth/data/auth_remote_data_source.dart b/lib/features/auth/data/auth_remote_data_source.dart
+index 8b6cdf3..c34e8f2 100644
+--- a/lib/features/auth/data/auth_remote_data_source.dart
++++ b/lib/features/auth/data/auth_remote_data_source.dart
+@@ -1,6 +1,7 @@
+ import 'package:dio/dio.dart';
+ import 'package:seniat/core/captcha/captcha_gate.dart';
+ import 'package:seniat/core/captcha/simulated_captcha_risk.dart';
++import 'package:seniat/core/config/app_config.dart';
+ import 'package:seniat/core/device/device_identity_service.dart';
+ import 'package:seniat/features/auth/data/auth_api.dart';
+ import 'package:seniat/features/auth/data/auth_repository_impl.dart';
+@@ -122,8 +123,13 @@ class FakeAuthRemoteDataSource implements AuthRemoteDataSource {
+   /// spinners que nunca se pintan y carreras que si existen en produccion.
+   FakeAuthRemoteDataSource({
+     this.latency = const Duration(milliseconds: 600),
++    this.anyCredentials = AppConfig.demoAnyLogin,
+   });
+ 
++  /// Acepta cualquier usuario y clave; el usuario desconocido entra como
++  /// [demoUsername].
++  final bool anyCredentials;
++
+   /// Usuario de demostracion: el de Mariana en el prototipo del 12/11. Desde
+   /// entonces ningun ingreso usa el RIF.
+   static const demoUsername = 'msalas1985';
+@@ -261,7 +267,7 @@ class FakeAuthRemoteDataSource implements AuthRemoteDataSource {
+     // El usuario se compara sin distinguir mayusculas ni espacios de mas: el
+     // teclado de un telefono capitaliza la primera letra sin que el usuario lo
+     // pida, y rechazar por eso seria un error inventado por la maqueta.
+-    if (_risk.demandsCaptcha(captchaToken)) {
++    if (!anyCredentials && _risk.demandsCaptcha(captchaToken)) {
+       throw _error(
+         '/api/auth/signin',
+         status: 400,
+@@ -276,9 +282,9 @@ class FakeAuthRemoteDataSource implements AuthRemoteDataSource {
+       demoUsername => _demoUser,
+       demoPendingUsername => _demoPendingUser,
+       demoPendingCompanyUsername => _demoPendingCompanyUser,
+-      _ => null,
++      _ => anyCredentials ? _demoUser : null,
+     };
+-    if (user == null || password != demoPassword) {
++    if (user == null || (!anyCredentials && password != demoPassword)) {
+       throw _error(
+         '/api/auth/signin',
+         status: 401,
+-- 
+2.56.1.windows.1
+

@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:seniat/core/captcha/captcha_gate.dart';
 import 'package:seniat/core/captcha/simulated_captcha_risk.dart';
+import 'package:seniat/core/config/app_config.dart';
 import 'package:seniat/core/device/device_identity_service.dart';
 import 'package:seniat/features/auth/data/auth_api.dart';
 import 'package:seniat/features/auth/data/auth_repository_impl.dart';
@@ -122,7 +123,12 @@ class FakeAuthRemoteDataSource implements AuthRemoteDataSource {
   /// spinners que nunca se pintan y carreras que si existen en produccion.
   FakeAuthRemoteDataSource({
     this.latency = const Duration(milliseconds: 600),
+    this.anyCredentials = AppConfig.demoAnyLogin,
   });
+
+  /// Acepta cualquier usuario y clave; el usuario desconocido entra como
+  /// [demoUsername].
+  final bool anyCredentials;
 
   /// Usuario de demostracion: el de Mariana en el prototipo del 12/11. Desde
   /// entonces ningun ingreso usa el RIF.
@@ -261,7 +267,7 @@ class FakeAuthRemoteDataSource implements AuthRemoteDataSource {
     // El usuario se compara sin distinguir mayusculas ni espacios de mas: el
     // teclado de un telefono capitaliza la primera letra sin que el usuario lo
     // pida, y rechazar por eso seria un error inventado por la maqueta.
-    if (_risk.demandsCaptcha(captchaToken)) {
+    if (!anyCredentials && _risk.demandsCaptcha(captchaToken)) {
       throw _error(
         '/api/auth/signin',
         status: 400,
@@ -276,9 +282,9 @@ class FakeAuthRemoteDataSource implements AuthRemoteDataSource {
       demoUsername => _demoUser,
       demoPendingUsername => _demoPendingUser,
       demoPendingCompanyUsername => _demoPendingCompanyUser,
-      _ => null,
+      _ => anyCredentials ? _demoUser : null,
     };
-    if (user == null || password != demoPassword) {
+    if (user == null || (!anyCredentials && password != demoPassword)) {
       throw _error(
         '/api/auth/signin',
         status: 401,
